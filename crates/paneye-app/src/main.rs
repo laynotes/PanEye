@@ -1,11 +1,18 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(target_os = "macos")]
-mod macos_status_bar;
+mod macos;
 mod platform;
 mod state;
 mod theme;
 mod tray_controller;
 mod views;
 mod window_manager;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::{
     cell::RefCell,
@@ -17,7 +24,9 @@ use std::{
 };
 
 use chrono::Utc;
-use gpui_kit::{ActivationPolicy, App, AppContext, QuitMode};
+#[cfg(target_os = "macos")]
+use gpui_kit::ActivationPolicy;
+use gpui_kit::{App, AppContext, QuitMode};
 use paneye_core::{
     AppSettings, CoreState, DisplayMode, KlinePeriod, TradingCalendar, display_code, fmt_pct,
     fmt_price, format_menubar,
@@ -236,9 +245,10 @@ fn main() {
         return;
     }
 
-    let paths = AppPaths::default_macos();
+    let paths = AppPaths::default_for_os();
     install_panic_hook(&paths);
 
+    let settings_existed = paths.settings_path().exists();
     let watchlist = load_watchlist(&paths).unwrap_or_else(|err| {
         tracing::warn!(error = %err, "failed to load watchlist; using defaults");
         default_watchlist()
@@ -248,6 +258,11 @@ fn main() {
         AppSettings::default()
     });
     settings.display_mode = settings.display_mode.normalize_for_menubar();
+    #[cfg(target_os = "windows")]
+    if !settings_existed {
+        settings.floating_pill_enabled = true;
+    }
+    let _ = settings_existed;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -269,6 +284,7 @@ fn main() {
 
     app.run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
             cx.set_activation_policy(ActivationPolicy::Accessory);
 
             let model = cx.new(|_| {
@@ -296,7 +312,15 @@ fn main() {
                 TrayController::new_macos(click_tx).expect("macOS native status item builds")
             };
 
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            let controller = {
+                windows::tray::register_actions(cx);
+                let tray = windows::tray::build_windows_tray(cx)
+                    .expect("windows system tray builds");
+                TrayController::new_fallback(tray)
+            };
+
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let controller = {
                 use crate::tray_controller::build_status_dot_icon;
                 use gpui_tray::Tray;
@@ -320,8 +344,8 @@ fn main() {
             });
 
             AppModel::sync_tray(cx);
-            // 悬浮球相关开关与自动拉起暂注释
-            // window_manager::sync_floating_pill(cx);
+            #[cfg(target_os = "windows")]
+            window_manager::sync_floating_pill(cx);
             spawn_quote_poller(cx);
             spawn_menubar_monitor(cx);
         });

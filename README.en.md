@@ -2,7 +2,7 @@
 
 # PanEye (盘眼)
 
-A macOS menu bar watchlist and market monitor for **China A-shares and Hong Kong equities**, built with **Rust + GPUI Kit (`=0.13.0`) + `gpui-tray`**. It lives quietly in the menu bar without a Dock icon and opens a compact popover with live quotes, intraday trends, and candlestick charts.
+A lightweight desktop watchlist and market monitor for **China A-shares and Hong Kong equities** (**macOS menu bar** + **Windows system tray & always-on-top floating mini bar**), built with **Rust + GPUI Kit (`=0.13.0`) + `gpui-tray`**. Click to view live quotes, intraday trends, and candlestick charts.
 
 > **Compliance & Disclaimer (Please Read Before Use)**
 > 1. Market quotes are fetched from publicly accessible third-party web endpoints (Tencent Finance, Eastmoney, Sina Finance) and are **not exchange-licensed market data**.
@@ -14,10 +14,10 @@ A macOS menu bar watchlist and market monitor for **China A-shares and Hong Kong
 
 ## Key Features
 
-- **Persistent Menu Bar Ticker**
-  - Runs as a macOS `Accessory` app without occupying the Dock.
-  - Renders a 20×20 `@2x` color status dot (`#f0454b` up / `#22b07d` down / gray flat or offline, following CN/HK red-up/green-down convention) alongside directional arrows (`▲ / ▼ / —`).
-  - Supports **6 display modes**: Leader (default), Single-Stock Lock, Rotate, Market Index, Watchlist Average, and Multi-Stock Compact.
+- **Persistent At-a-Glance Entry (Native macOS & Windows Support)**
+  - **macOS**: Runs as an `Accessory` app without occupying the Dock; uses a native AppKit `NSStatusItem` with a 20×20 `@2x` status dot (`#f0454b` up / `#22b07d` down / gray flat or offline), colored `NSAttributedString` text, right-anchored autosave position, `⌘`-drag reordering, and one-click right reset.
+  - **Windows**: Pairs a 32×32 system tray icon (left-click toggles the 304pt popover; right-click opens context menu for floating bar, reset, settings, quit) with an always-on-top **Desktop Floating Mini Bar** (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, hidden from taskbar & `Alt+Tab`, draggable, customizable compact style & opacity).
+  - Supports **5 switchable display modes**: Leader (default), Single-Stock Lock, Rotate, Market Index, and Watchlist Average.
 - **304pt Popover Panel**
   - Opens near the cursor when clicking the menu bar item and dismisses automatically on focus loss or `Esc`.
   - **Watchlist View**: Displays trading state, active data source, last sync timestamp, and manual refresh (`⟳`); features 450ms price-flash highlights, 24-point mini sparklines, and sorting by manual order or percentage change.
@@ -27,9 +27,9 @@ A macOS menu bar watchlist and market monitor for **China A-shares and Hong Kong
   - Integrates **Tencent Finance** (real-time HK via `r_hk` prefix), **Eastmoney**, and **Sina Finance** (real-time HK via `rt_hk` prefix with `Referer`).
   - Automatically fails over to the backup source after 3 consecutive failures with exponential backoff (`1s` → `2s` → `4s` → … → `60s`), and flags `suspect` quotes when primary/backup prices diverge by more than `0.5%`.
   - Built-in A-share / HK trading session & holiday calendar (`holidays.json`): polls at the configured interval (`2/3/5/10s`) during active sessions, slows to `30s` at lunch break, and drops to `60s` when closed or on holidays.
-- **Atomic Local Persistence & macOS Integration**
-  - Atomically writes `watchlist.json` and `settings.json` under `~/Library/Application Support/PanEye/`, automatically backing up corrupt JSON files (`.bak`) and falling back to defaults.
-  - Supports System / Dark / Light theme preferences and login autostart via macOS `LaunchAgents` (`io.paneye.app.plist`).
+- **Atomic Local Persistence & OS Integration**
+  - Atomically writes `watchlist.json` and `settings.json` under `~/Library/Application Support/PanEye/` on macOS or `%APPDATA%\PanEye\` on Windows, automatically backing up corrupt JSON files (`.bak`) and falling back to defaults.
+  - Supports System / Dark / Light theme preferences and login autostart via macOS `LaunchAgents` (`io.paneye.app.plist`) or Windows Registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 
 See [docs/FEATURES.en.md](docs/FEATURES.en.md) for the complete feature guide.
 
@@ -43,14 +43,14 @@ The workspace is split into four crates with zero UI dependencies in the core an
 |---|---|
 | [`crates/paneye-core`](crates/paneye-core) | UI-agnostic domain models (`Quote`, `Candle`, `MinutePoint`, `CoreState`, `AppSettings`), symbol normalization, CN/HK trading calendar, failover & backoff engine (`QuoteEngine`), and 6 menu bar formatters |
 | [`crates/paneye-providers`](crates/paneye-providers) | Pluggable market data providers (Tencent, Eastmoney, Sina) with GBK/GB18030 decoding, real-time HK prefix mapping, search fallback, and offline fixture tests |
-| [`crates/paneye-store`](crates/paneye-store) | Atomic local JSON persistence (`watchlist.json`, `settings.json`), corrupt-file backup recovery, and macOS `LaunchAgents` autostart management |
-| [`crates/paneye-app`](crates/paneye-app) | macOS menu bar application built on `gpui-kit = "=0.13.0"` and `gpui-tray = "0.3.0"`, implementing the popover panel, List/Detail/Search/Settings/Disclaimer views, and Canvas chart rendering |
+| [`crates/paneye-store`](crates/paneye-store) | Atomic local JSON persistence (`watchlist.json`, `settings.json`), corrupt-file backup recovery, cross-platform paths, and login autostart (macOS `LaunchAgents` / Windows Registry) |
+| [`crates/paneye-app`](crates/paneye-app) | Desktop app built on `gpui-kit = "=0.13.0"` and `gpui-tray = "0.3.0"` with isolated [`src/macos/`](crates/paneye-app/src/macos) and [`src/windows/`](crates/paneye-app/src/windows) platform backends sharing all popover/floating views and Canvas charts |
 
 ---
 
 ## Requirements
 
-- **OS**: macOS 15+ (required by GPUI Kit)
+- **OS**: macOS 15+ or Windows 10/11 (Windows requires the **MSVC** toolchain + Windows SDK; GNU is not supported by GPUI Kit)
 - **Rust Toolchain**: `1.100.1` (pinned in [rust-toolchain.toml](rust-toolchain.toml))
 
 > Note: Building `gpui-pre-macros` requires recent standard library features such as `trim_prefix_suffix`. Ensure `rustup` activates the pinned `1.100.1` toolchain.
@@ -66,20 +66,32 @@ cargo test --workspace
 # 2. Run end-to-end CLI smoke check for live quotes, 6 menu bar modes, charts, and search (requires internet)
 cargo run -p paneye-app -- --check-quotes
 
-# 3. Launch the menu bar application (first build of GPUI dependencies takes ~5-10 minutes)
+# 3. Launch the desktop application (first build of GPUI dependencies takes ~5-10 minutes)
 cargo run -p paneye-app
 
-# 4. Package macOS .app bundle and .dmg installer (outputs under dist/)
-./scripts/package-macos.sh
+# 4. Package macOS .app bundle and .dmg installer (outputs under dist/macos/)
+./scripts/macos/package.sh
 # Optional: build a universal binary with Developer ID signing & notarization
-# ./scripts/package-macos.sh --arch universal --sign "Developer ID Application: ..." --notarize-profile paneye-notary
+# ./scripts/macos/package.sh --arch universal --sign "Developer ID Application: ..." --notarize-profile paneye-notary
+```
+
+```powershell
+# 5. Package Windows portable .zip and optional Inno Setup installer (PowerShell + MSVC, outputs under dist\windows\)
+.\scripts\windows\package.ps1
+# Skip installer if Inno Setup 6 is not installed:
+# .\scripts\windows\package.ps1 -NoInstaller
 ```
 
 ### Local Data & Log Locations
 
-- **Watchlist & Settings**: `~/Library/Application Support/PanEye/` (`watchlist.json`, `settings.json`)
-- **Panic Logs**: `~/Library/Logs/PanEye/panic.log`
-- **LaunchAgent Plist**: `~/Library/LaunchAgents/io.paneye.app.plist`
+- **macOS**:
+  - Watchlist & Settings: `~/Library/Application Support/PanEye/` (`watchlist.json`, `settings.json`)
+  - Panic Logs: `~/Library/Logs/PanEye/panic.log`
+  - LaunchAgent Plist: `~/Library/LaunchAgents/io.paneye.app.plist`
+- **Windows**:
+  - Watchlist & Settings: `%APPDATA%\PanEye\` (`watchlist.json`, `settings.json`)
+  - Panic Logs: `%LOCALAPPDATA%\PanEye\Logs\panic.log`
+  - Login Autostart: `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` (`PanEye`)
 
 ---
 

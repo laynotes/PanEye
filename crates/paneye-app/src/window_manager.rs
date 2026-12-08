@@ -21,6 +21,62 @@ pub fn toggle_panel(cx: &mut App) {
     toggle_panel_with_source(false, cx);
 }
 
+#[allow(dead_code)]
+pub fn toggle_panel_from_anchor(
+    anchor: gpui_kit::Bounds<gpui_kit::Pixels>,
+    cx: &mut App,
+) {
+    let (model_entity, existing_win, desired_h) = {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        let m = model_entity.read(cx);
+        (model_entity.clone(), m.panel_window, target_panel_height(m))
+    };
+
+    if let Some(handle) = existing_win {
+        let still_alive = cx.windows().contains(&handle);
+        if still_alive {
+            let _ = handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+            model_entity.update(cx, |m, _| {
+                m.panel_window = None;
+            });
+            return;
+        }
+        model_entity.update(cx, |m, _| {
+            m.panel_window = None;
+        });
+    }
+
+    let (window_bounds, display_id) =
+        platform::popup_bounds_near_anchor(size(px(PANEL_WIDTH), px(desired_h)), anchor, cx);
+    open_panel_at(model_entity, window_bounds, display_id, cx);
+}
+
+#[allow(dead_code)]
+pub fn open_panel_from_tray(cx: &mut App) {
+    let (model_entity, existing_win) = {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        let existing_win = model_entity.read(cx).panel_window;
+        (model_entity, existing_win)
+    };
+
+    if let Some(handle) = existing_win {
+        if cx.windows().contains(&handle) {
+            let _ = handle.update(cx, |_, window, _| {
+                platform::configure_popup_panel_window(window);
+            });
+            cx.activate(true);
+            return;
+        }
+        model_entity.update(cx, |m, _| {
+            m.panel_window = None;
+        });
+    }
+
+    toggle_panel_from_tray(cx);
+}
+
 pub fn toggle_panel_from_tray(cx: &mut App) {
     toggle_panel_with_source(true, cx);
 }

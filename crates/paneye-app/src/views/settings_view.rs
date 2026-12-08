@@ -51,24 +51,64 @@ pub fn render_settings_view(
             )
         })
         .collect();
-    content = content.child(section("菜单栏显示模式", mode_pills, palette));
+    let mode_title = if cfg!(target_os = "macos") {
+        "菜单栏显示模式"
+    } else if cfg!(target_os = "windows") {
+        "悬浮条显示模式"
+    } else {
+        "状态栏显示模式"
+    };
+    content = content.child(section(mode_title, mode_pills, palette));
 
-    // Menu bar position reset & adaptive anti-occlusion hint
-    let reset_menubar_btn = pill_btn(
-        "menubar-reset-right",
-        "靠右复位",
-        false,
-        palette,
-        move |_, _, cx| {
-            cx.defer(|cx| AppModel::reset_menubar_position(cx));
-        },
-    );
-    content = content.child(
-        div()
+    // macOS-only menu bar position reset & drag hint
+    #[cfg(target_os = "macos")]
+    {
+        let reset_menubar_btn = pill_btn(
+            "menubar-reset-right",
+            "靠右复位",
+            false,
+            palette,
+            move |_, _, cx| {
+                cx.defer(|cx| AppModel::reset_menubar_position(cx));
+            },
+        );
+        content = content.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child("菜单栏位置"),
+                        )
+                        .child(reset_menubar_btn),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(palette.dim2)
+                        .child("默认靠右并记住位置，支持按住 ⌘ 拖动调整"),
+                ),
+        );
+    }
+
+    // Windows desktop floating mini bar controls
+    #[cfg(target_os = "windows")]
+    {
+        let m_pill_toggle = model_entity.clone();
+        let mut pill_section = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .flex()
@@ -78,106 +118,79 @@ pub fn render_settings_view(
                         div()
                             .text_size(px(11.0))
                             .text_color(palette.dim)
-                            .child("菜单栏位置"),
+                            .child("桌面悬浮条（置顶看盘）"),
                     )
-                    .child(reset_menubar_btn),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(palette.dim2)
-                    .child("默认靠右并记住位置，支持按住 ⌘ 拖动调整"),
-            ),
-    );
+                    .child(pill_btn(
+                        "toggle-floating-pill",
+                        if settings.floating_pill_enabled {
+                            "已开启"
+                        } else {
+                            "未开启"
+                        },
+                        settings.floating_pill_enabled,
+                        palette,
+                        move |_, _, cx| {
+                            let next = !settings.floating_pill_enabled;
+                            m_pill_toggle.update(cx, |m, cx| m.set_floating_pill_enabled(next, cx));
+                            cx.defer(|cx| {
+                                crate::window_manager::sync_floating_pill(cx);
+                                AppModel::refresh_tray_menu(cx);
+                            });
+                        },
+                    )),
+            );
 
-    /*
-    // Floating mini pill fallback controls
-    let m_pill_toggle = model_entity.clone();
-    let mut pill_section = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(palette.dim)
-                        .child("悬浮小胶囊（防遮挡兜底）"),
-                )
-                .child(pill_btn(
-                    "toggle-floating-pill",
-                    if settings.floating_pill_enabled {
-                        "已开启"
-                    } else {
-                        "未开启"
-                    },
-                    settings.floating_pill_enabled,
-                    palette,
-                    move |_, _, cx| {
-                        let next = !settings.floating_pill_enabled;
-                        m_pill_toggle.update(cx, |m, cx| m.set_floating_pill_enabled(next, cx));
-                        cx.defer(|cx| crate::window_manager::sync_floating_pill(cx));
-                    },
-                )),
-        );
-
-    if settings.floating_pill_enabled {
-        let m_compact_std = model_entity.clone();
-        let m_compact_min = model_entity.clone();
-        let style_pills = vec![
-            pill_btn(
-                "pill-style-std",
-                "跟随模式",
-                !settings.floating_pill_compact,
-                palette,
-                move |_, _, cx| {
-                    m_compact_std.update(cx, |m, cx| m.set_floating_pill_compact(false, cx));
-                },
-            ),
-            pill_btn(
-                "pill-style-compact",
-                "极简省宽",
-                settings.floating_pill_compact,
-                palette,
-                move |_, _, cx| {
-                    m_compact_min.update(cx, |m, cx| m.set_floating_pill_compact(true, cx));
-                },
-            ),
-        ];
-
-        let opacity_pills: Vec<AnyElement> = [70_u8, 85, 95, 100]
-            .iter()
-            .map(|&op| {
-                let m_op = model_entity.clone();
+        if settings.floating_pill_enabled {
+            let m_compact_std = model_entity.clone();
+            let m_compact_min = model_entity.clone();
+            let style_pills = vec![
                 pill_btn(
-                    format!("pill-op-{op}"),
-                    format!("{op}%"),
-                    settings.floating_pill_opacity == op,
+                    "pill-style-std",
+                    "跟随模式",
+                    !settings.floating_pill_compact,
                     palette,
                     move |_, _, cx| {
-                        m_op.update(cx, |m, cx| m.set_floating_pill_opacity(op, cx));
+                        m_compact_std.update(cx, |m, cx| m.set_floating_pill_compact(false, cx));
                     },
-                )
-            })
-            .collect();
+                ),
+                pill_btn(
+                    "pill-style-compact",
+                    "极简省宽",
+                    settings.floating_pill_compact,
+                    palette,
+                    move |_, _, cx| {
+                        m_compact_min.update(cx, |m, cx| m.set_floating_pill_compact(true, cx));
+                    },
+                ),
+            ];
 
-        let reset_btn = pill_btn(
-            "pill-reset-pos",
-            "重置到右上角",
-            false,
-            palette,
-            move |_, _, cx| {
-                cx.defer(|cx| crate::window_manager::reset_floating_pill_position(cx));
-            },
-        );
+            let opacity_pills: Vec<AnyElement> = [70_u8, 85, 95, 100]
+                .iter()
+                .map(|&op| {
+                    let m_op = model_entity.clone();
+                    pill_btn(
+                        format!("pill-op-{op}"),
+                        format!("{op}%"),
+                        settings.floating_pill_opacity == op,
+                        palette,
+                        move |_, _, cx| {
+                            m_op.update(cx, |m, cx| m.set_floating_pill_opacity(op, cx));
+                        },
+                    )
+                })
+                .collect();
 
-        pill_section = pill_section
-            .child(
+            let reset_btn = pill_btn(
+                "pill-reset-pos",
+                "重置到右下角",
+                false,
+                palette,
+                move |_, _, cx| {
+                    cx.defer(|cx| crate::window_manager::reset_floating_pill_position(cx));
+                },
+            );
+
+            pill_section = pill_section.child(
                 div()
                     .p(px(8.0))
                     .rounded(px(6.0))
@@ -187,8 +200,8 @@ pub fn render_settings_view(
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .child(section("胶囊样式", style_pills, palette))
-                    .child(section("胶囊不透明度", opacity_pills, palette))
+                    .child(section("悬浮条样式", style_pills, palette))
+                    .child(section("悬浮条不透明度", opacity_pills, palette))
                     .child(
                         div()
                             .flex()
@@ -203,9 +216,9 @@ pub fn render_settings_view(
                             .child(reset_btn),
                     ),
             );
+        }
+        content = content.child(pill_section);
     }
-    content = content.child(pill_section);
-    */
 
     // Locked stock selector when Single mode
     if settings.display_mode == DisplayMode::Single && !watchlist.is_empty() {
@@ -345,6 +358,13 @@ pub fn render_settings_view(
     content = content.child(section("外观配色", theme_pills, palette));
 
     // Launch at login
+    let autostart_label = if cfg!(target_os = "macos") {
+        "开机自启 (LaunchAgent)"
+    } else if cfg!(target_os = "windows") {
+        "开机自启 (开机登录启动)"
+    } else {
+        "开机自启"
+    };
     content = content.child(
         div()
             .flex()
@@ -359,7 +379,7 @@ pub fn render_settings_view(
                         div()
                             .text_size(px(11.0))
                             .text_color(palette.dim)
-                            .child("开机自启 (LaunchAgent)"),
+                            .child(autostart_label),
                     )
                     .child(pill_btn(
                         "toggle-autostart",

@@ -1,0 +1,27 @@
+1 ICON "PanEye.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "PanEye Contributors"
+            VALUE "FileDescription", "PanEye - A-Share and HK Stock Market Monitor"
+            VALUE "FileVersion", "0.1.0.0"
+            VALUE "InternalName", "paneye-app"
+            VALUE "LegalCopyright", "Copyright (C) 2026 PanEye Contributors. Apache-2.0 License."
+            VALUE "OriginalFilename", "PanEye.exe"
+            VALUE "ProductName", "PanEye"
+            VALUE "ProductVersion", "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

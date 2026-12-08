@@ -132,7 +132,37 @@ impl AppModel {
         Self::sync_tray(cx);
     }
 
+    #[allow(dead_code)]
+    pub fn refresh_tray_menu(cx: &mut App) {
+        if cx.has_global::<TrayGlobal>() {
+            let controller = cx.global::<TrayGlobal>().controller.clone();
+            controller.borrow_mut().refresh_menu(cx);
+        }
+    }
+
     pub fn quit_app(cx: &mut App) {
+        if cx.has_global::<AppModelGlobal>() {
+            let model_entity = cx.global::<AppModelGlobal>().model.clone();
+            let (panel_win, pill_win) = {
+                let m = model_entity.read(cx);
+                (m.panel_window, m.floating_pill_window)
+            };
+            let active_windows = cx.windows();
+            if let Some(handle) = panel_win {
+                if active_windows.contains(&handle) {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+            }
+            if let Some(handle) = pill_win {
+                if active_windows.contains(&handle) {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+            }
+        }
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
             controller.borrow_mut().close(cx);

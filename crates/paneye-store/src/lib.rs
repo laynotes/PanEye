@@ -22,6 +22,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("platform error: {0}")]
+    Platform(String),
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +42,57 @@ impl AppPaths {
             data_dir: home.join("Library/Application Support/PanEye"),
             logs_dir: home.join("Library/Logs/PanEye"),
             launch_agents_dir: home.join("Library/LaunchAgents"),
+        }
+    }
+
+    pub fn default_windows_from(
+        appdata: Option<PathBuf>,
+        localappdata: Option<PathBuf>,
+        userprofile: Option<PathBuf>,
+    ) -> Self {
+        let base_data = appdata
+            .or_else(|| localappdata.clone())
+            .or(userprofile)
+            .unwrap_or_else(std::env::temp_dir);
+        let data_dir = base_data.join("PanEye");
+        let logs_dir = localappdata
+            .map(|p| p.join("PanEye").join("Logs"))
+            .unwrap_or_else(|| data_dir.join("Logs"));
+        let launch_agents_dir = data_dir.join("Startup");
+        Self {
+            data_dir,
+            logs_dir,
+            launch_agents_dir,
+        }
+    }
+
+    pub fn default_windows() -> Self {
+        Self::default_windows_from(
+            std::env::var_os("APPDATA").map(PathBuf::from),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            std::env::var_os("USERPROFILE").map(PathBuf::from),
+        )
+    }
+
+    pub fn default_for_os() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::default_macos()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::default_windows()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            Self {
+                data_dir: home.join(".config/paneye"),
+                logs_dir: home.join(".local/state/paneye/logs"),
+                launch_agents_dir: home.join(".config/autostart"),
+            }
         }
     }
 
@@ -170,16 +223,46 @@ mod tests {
         let loaded = load_settings(&paths).unwrap();
         assert_eq!(loaded, s);
 
-        let exe = Path::new("/Applications/PanEye.app/Contents/MacOS/paneye-app");
-        set_autostart(&paths, true, exe).unwrap();
-        assert!(is_autostart_enabled(&paths));
-        let plist = fs::read_to_string(paths.launch_agent_plist_path()).unwrap();
-        assert!(plist.contains(LAUNCH_AGENT_LABEL));
-        assert!(plist.contains("/Applications/PanEye.app/Contents/MacOS/paneye-app"));
+        #[cfg(not(target_os = "windows"))]
+        {
+            let exe = Path::new("/Applications/PanEye.app/Contents/MacOS/paneye-app");
+            set_autostart(&paths, true, exe).unwrap();
+            assert!(is_autostart_enabled(&paths));
+            let plist = fs::read_to_string(paths.launch_agent_plist_path()).unwrap();
+            assert!(plist.contains(LAUNCH_AGENT_LABEL));
+            assert!(plist.contains("/Applications/PanEye.app/Contents/MacOS/paneye-app"));
 
-        set_autostart(&paths, false, exe).unwrap();
-        assert!(!is_autostart_enabled(&paths));
+            set_autostart(&paths, false, exe).unwrap();
+            assert!(!is_autostart_enabled(&paths));
+        }
 
         let _ = fs::remove_dir_all(paths.data_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn windows_paths_resolution() {
+        let full = AppPaths::default_windows_from(
+            Some(PathBuf::from(r"C:\Users\demo\AppData\Roaming")),
+            Some(PathBuf::from(r"C:\Users\demo\AppData\Local")),
+            Some(PathBuf::from(r"C:\Users\demo")),
+        );
+        assert_eq!(
+            full.data_dir,
+            PathBuf::from(r"C:\Users\demo\AppData\Roaming").join("PanEye")
+        );
+        assert_eq!(
+            full.logs_dir,
+            PathBuf::from(r"C:\Users\demo\AppData\Local")
+                .join("PanEye")
+                .join("Logs")
+        );
+
+        let fallback = AppPaths::default_windows_from(
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\demo")),
+        );
+        assert_eq!(fallback.data_dir, PathBuf::from(r"C:\Users\demo").join("PanEye"));
+        assert_eq!(fallback.logs_dir, fallback.data_dir.join("Logs"));
     }
 }

@@ -72,13 +72,25 @@ PanEye/
 ├── LICENSE                     # Apache-2.0
 ├── README.md                   # Chinese README
 ├── README.en.md                # English README
-├── assets/                     # App icon assets (e.g., PanEye.icns)
-├── scripts/                    # Icon generator & macOS .app/.dmg packaging scripts
+├── assets/
+│   └── icon/                   # App icon assets (PanEye.icns / PanEye.ico / paneye-icon-1024.png / svg)
+├── scripts/
+│   ├── generate-icon.py        # Generates 1024px PNG, Windows .ico, and macOS .icns
+│   ├── macos/package.sh        # macOS .app & .dmg packager (outputs to dist/macos/)
+│   └── windows/
+│       ├── package.ps1         # Windows portable .zip & Inno Setup packager (outputs to dist/windows/)
+│       └── installer.iss       # Inno Setup 6 installer script
 ├── crates/
 │   ├── paneye-core/            # Models, symbol normalization, calendar, QuoteEngine, formatters
 │   ├── paneye-providers/       # Tencent / Eastmoney / Sina providers & offline fixture tests
-│   ├── paneye-store/           # Atomic JSON persistence, corrupt backups, LaunchAgent autostart
-│   └── paneye-app/             # GPUI Kit + gpui-tray macOS menu bar app & Canvas views
+│   ├── paneye-store/           # Atomic JSON persistence, corrupt backups, cross-OS paths & autostart
+│   └── paneye-app/             # GPUI Kit + gpui-tray desktop app
+│       ├── build.rs            # Embeds PanEye.ico & VERSIONINFO on Windows builds
+│       ├── resources/paneye.rc
+│       └── src/
+│           ├── macos/          # macOS AppKit status bar & cursor placement
+│           ├── windows/        # Windows Win32 floating bar, DPI placement & tray menu
+│           └── views/          # Shared watchlist, Canvas chart, search, settings & floating bar views
 └── docs/
     ├── README.md               # Chinese developer index
     ├── README.en.md            # English developer index (this file)

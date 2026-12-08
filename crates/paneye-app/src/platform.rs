@@ -1,38 +1,131 @@
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, Size, Window, WindowBounds, point, px};
 
 #[allow(dead_code)]
 pub fn configure_floating_hud_window(window: &Window) {
     #[cfg(target_os = "macos")]
     {
-        use objc2::runtime::{AnyObject, Bool};
-        use objc2_app_kit::{NSColor, NSView, NSWindowStyleMask};
-
-        if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
-            if let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw() {
-                unsafe {
-                    let ns_view = appkit.ns_view.as_ptr().cast::<NSView>();
-                    if let Some(ns_window) = (*ns_view).window() {
-                        let clear = NSColor::clearColor();
-                        ns_window.setStyleMask(
-                            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                        );
-                        ns_window.setOpaque(false);
-                        ns_window.setBackgroundColor(Some(&clear));
-                        ns_window.setHasShadow(true);
-
-                        let raw_win: *const AnyObject =
-                            objc2::rc::Retained::as_ptr(&ns_window).cast();
-                        let _: () = objc2::msg_send![raw_win, setHidesOnDeactivate: Bool::NO];
-                        let _: () = objc2::msg_send![raw_win, setFloatingPanel: Bool::YES];
-                    }
-                }
-            }
-        }
+        crate::macos::configure_floating_hud_window(window);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::configure_floating_bar_window(window);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
     }
+}
+
+pub fn configure_popup_panel_window(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::configure_popup_panel_window(window);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+#[allow(dead_code)]
+pub fn start_window_drag(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::start_window_drag(window);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.start_window_move();
+    }
+}
+
+#[allow(dead_code)]
+fn compute_floating_bar_default_origin(
+    vis: Bounds<Pixels>,
+    pill_size: Size<Pixels>,
+    bottom_right: bool,
+) -> Point<Pixels> {
+    let left: f32 = vis.left().into();
+    let right: f32 = vis.right().into();
+    let top: f32 = vis.top().into();
+    let bottom: f32 = vis.bottom().into();
+    let pw: f32 = pill_size.width.into();
+    let ph: f32 = pill_size.height.into();
+
+    let x = (right - pw - 16.0).max(left + 8.0);
+    let y = if bottom_right {
+        (bottom - ph - 14.0).max(top + 8.0)
+    } else {
+        top + 10.0
+    };
+    point(px(x), px(y))
+}
+
+#[allow(dead_code)]
+fn compute_popup_origin_near_anchor(
+    vis: Bounds<Pixels>,
+    anchor: Bounds<Pixels>,
+    panel_size: Size<Pixels>,
+) -> Point<Pixels> {
+    let left: f32 = vis.left().into();
+    let right: f32 = vis.right().into();
+    let top: f32 = vis.top().into();
+    let bottom: f32 = vis.bottom().into();
+    let pw: f32 = panel_size.width.into();
+    let ph: f32 = panel_size.height.into();
+
+    let anchor_center_x: f32 = anchor.center().x.into();
+    let anchor_top: f32 = anchor.top().into();
+    let anchor_bottom: f32 = anchor.bottom().into();
+
+    let min_x = left + 8.0;
+    let max_x = (right - pw - 8.0).max(min_x);
+    let x = (anchor_center_x - pw * 0.5).clamp(min_x, max_x);
+
+    let min_y = top + 8.0;
+    let max_y = (bottom - ph - 8.0).max(min_y);
+    let y = if anchor_bottom + 8.0 + ph <= bottom - 8.0 {
+        (anchor_bottom + 8.0).clamp(min_y, max_y)
+    } else if anchor_top - 8.0 - ph >= top + 8.0 {
+        (anchor_top - 8.0 - ph).clamp(min_y, max_y)
+    } else {
+        (anchor_top - ph * 0.5).clamp(min_y, max_y)
+    };
+
+    point(px(x), px(y))
+}
+
+#[allow(dead_code)]
+fn compute_popup_origin_near_cursor_windows(
+    vis: Bounds<Pixels>,
+    cursor_x: f32,
+    cursor_y: f32,
+    panel_size: Size<Pixels>,
+) -> Point<Pixels> {
+    let left: f32 = vis.left().into();
+    let right: f32 = vis.right().into();
+    let top: f32 = vis.top().into();
+    let bottom: f32 = vis.bottom().into();
+    let pw: f32 = panel_size.width.into();
+    let ph: f32 = panel_size.height.into();
+
+    let min_x = left + 8.0;
+    let max_x = (right - pw - 8.0).max(min_x);
+    let x = (cursor_x - pw * 0.5).clamp(min_x, max_x);
+
+    let min_y = top + 8.0;
+    let max_y = (bottom - ph - 8.0).max(min_y);
+    let y = if cursor_y >= bottom - 24.0 {
+        max_y
+    } else if cursor_y <= top + 24.0 {
+        min_y
+    } else if cursor_y + 16.0 + ph <= bottom - 8.0 {
+        (cursor_y + 16.0).clamp(min_y, max_y)
+    } else {
+        (cursor_y - ph - 16.0).clamp(min_y, max_y)
+    };
+
+    point(px(x), px(y))
 }
 
 #[allow(dead_code)]
@@ -71,13 +164,13 @@ pub fn floating_pill_bounds(
     }
 
     if let Some(disp) = fallback {
-        let vis = disp.visible_bounds();
-        let right: f32 = vis.right().into();
-        let top: f32 = vis.top().into();
-        let x = (right - pw - 16.0).max(8.0);
-        let y = top + 10.0;
+        let origin = compute_floating_bar_default_origin(
+            disp.visible_bounds(),
+            pill_size,
+            cfg!(target_os = "windows"),
+        );
         return (
-            WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), pill_size)),
+            WindowBounds::Windowed(Bounds::new(origin, pill_size)),
             Some(disp.id()),
         );
     }
@@ -86,6 +179,32 @@ pub fn floating_pill_bounds(
         WindowBounds::Windowed(Bounds::new(point(px(100.0), px(40.0)), pill_size)),
         None,
     )
+}
+
+#[allow(dead_code)]
+pub fn popup_bounds_near_anchor(
+    panel_size: Size<Pixels>,
+    anchor: Bounds<Pixels>,
+    cx: &App,
+) -> (WindowBounds, Option<DisplayId>) {
+    let displays = cx.displays();
+    let primary = cx.primary_display();
+    let center = anchor.center();
+    let target = displays
+        .iter()
+        .find(|d| d.bounds().contains(&center))
+        .or(primary.as_ref())
+        .or_else(|| displays.first());
+
+    if let Some(disp) = target {
+        let origin = compute_popup_origin_near_anchor(disp.visible_bounds(), anchor, panel_size);
+        return (
+            WindowBounds::Windowed(Bounds::new(origin, panel_size)),
+            Some(disp.id()),
+        );
+    }
+
+    popup_bounds_near_cursor(panel_size, cx)
 }
 
 pub fn popup_bounds_below_status_item(
@@ -139,46 +258,45 @@ pub fn popup_bounds_near_cursor(
 
     #[cfg(target_os = "macos")]
     {
-        if let Some(primary_disp) = primary.as_ref().or(fallback_display) {
-            let primary_h: f32 = primary_disp.bounds().size.height.into();
-            let cursor = objc2_app_kit::NSEvent::mouseLocation();
-            let gx = cursor.x as f32;
-            let gy = primary_h - cursor.y as f32;
-            let gp = point(px(gx), px(gy));
+        if let Some(res) = crate::macos::popup_bounds_near_cursor(panel_size, cx) {
+            return res;
+        }
+    }
 
-            let target = displays
-                .iter()
-                .find(|d| d.bounds().contains(&gp))
+    #[cfg(target_os = "windows")]
+    {
+        if let Some((gx, gy, maybe_id)) = crate::windows::cursor_position_logical(cx) {
+            let target = maybe_id
+                .and_then(|id| displays.iter().find(|d| d.id() == id))
                 .or(fallback_display);
-
             if let Some(disp) = target {
-                let vis = disp.visible_bounds();
-                let left: f32 = vis.left().into();
-                let right: f32 = vis.right().into();
-                let top: f32 = vis.top().into();
-                let bottom: f32 = vis.bottom().into();
-                let pw: f32 = panel_size.width.into();
-                let ph: f32 = panel_size.height.into();
-
-                let min_x = left + 8.0;
-                let max_x = (right - pw - 8.0).max(min_x);
-                let x = (gx - pw * 0.5).clamp(min_x, max_x);
-
-                let min_y = top + 4.0;
-                let max_y = (bottom - ph - 8.0).max(min_y);
-                let y = if gy <= top + 44.0 {
-                    min_y
-                } else if gy + 18.0 + ph <= bottom - 8.0 {
-                    (gy + 18.0).clamp(min_y, max_y)
-                } else {
-                    (gy - ph - 18.0).clamp(min_y, max_y)
-                };
-
+                let origin = compute_popup_origin_near_cursor_windows(
+                    disp.visible_bounds(),
+                    gx,
+                    gy,
+                    panel_size,
+                );
                 return (
-                    WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), panel_size)),
+                    WindowBounds::Windowed(Bounds::new(origin, panel_size)),
                     Some(disp.id()),
                 );
             }
+        }
+
+        if let Some(disp) = fallback_display {
+            let vis = disp.visible_bounds();
+            let left: f32 = vis.left().into();
+            let right: f32 = vis.right().into();
+            let top: f32 = vis.top().into();
+            let bottom: f32 = vis.bottom().into();
+            let pw: f32 = panel_size.width.into();
+            let ph: f32 = panel_size.height.into();
+            let x = (right - pw - 12.0).max(left + 8.0);
+            let y = (bottom - ph - 12.0).max(top + 8.0);
+            return (
+                WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), panel_size)),
+                Some(disp.id()),
+            );
         }
     }
 
@@ -224,4 +342,59 @@ pub fn popup_bounds_top_right(
         WindowBounds::Windowed(Bounds::new(point(px(100.0), px(32.0)), panel_size)),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::size;
+
+    use super::*;
+
+    #[test]
+    fn windows_default_floating_bar_is_bottom_right_and_clamped() {
+        let vis = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1032.0)));
+        let pill = size(px(160.0), px(30.0));
+        let origin = compute_floating_bar_default_origin(vis, pill, true);
+        assert_eq!(f32::from(origin.x), 1920.0 - 160.0 - 16.0);
+        assert_eq!(f32::from(origin.y), 1032.0 - 30.0 - 14.0);
+
+        let tiny_vis = Bounds::new(point(px(10.0), px(10.0)), size(px(120.0), px(36.0)));
+        let clamped = compute_floating_bar_default_origin(tiny_vis, pill, true);
+        assert_eq!(f32::from(clamped.x), 18.0);
+        assert_eq!(f32::from(clamped.y), 18.0);
+    }
+
+    #[test]
+    fn popup_near_anchor_opens_above_bottom_bar_and_below_top_bar() {
+        let vis = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1032.0)));
+        let panel = size(px(304.0), px(360.0));
+
+        // Floating bar near bottom-right -> popup must open ABOVE it.
+        let bottom_anchor = Bounds::new(point(px(1744.0), px(988.0)), size(px(160.0), px(30.0)));
+        let above = compute_popup_origin_near_anchor(vis, bottom_anchor, panel);
+        assert_eq!(f32::from(above.x), 1920.0 - 304.0 - 8.0);
+        assert_eq!(f32::from(above.y), 988.0 - 8.0 - 360.0);
+
+        // Floating bar near top-right -> popup must open BELOW it.
+        let top_anchor = Bounds::new(point(px(1744.0), px(12.0)), size(px(160.0), px(30.0)));
+        let below = compute_popup_origin_near_anchor(vis, top_anchor, panel);
+        assert_eq!(f32::from(below.x), 1920.0 - 304.0 - 8.0);
+        assert_eq!(f32::from(below.y), 12.0 + 30.0 + 8.0);
+    }
+
+    #[test]
+    fn windows_tray_cursor_opens_above_bottom_taskbar_and_below_top_taskbar() {
+        let vis = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1032.0)));
+        let panel = size(px(304.0), px(360.0));
+
+        // Cursor on bottom taskbar (y = 1055 > vis.bottom = 1032)
+        let above = compute_popup_origin_near_cursor_windows(vis, 1850.0, 1055.0, panel);
+        assert_eq!(f32::from(above.x), 1920.0 - 304.0 - 8.0);
+        assert_eq!(f32::from(above.y), 1032.0 - 360.0 - 8.0);
+
+        // Cursor on top taskbar (y = 16 <= vis.top + 24)
+        let below = compute_popup_origin_near_cursor_windows(vis, 1850.0, 16.0, panel);
+        assert_eq!(f32::from(below.x), 1920.0 - 304.0 - 8.0);
+        assert_eq!(f32::from(below.y), 8.0);
+    }
 }

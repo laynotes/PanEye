@@ -50,6 +50,8 @@ impl PanelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::platform::configure_popup_panel_window(window);
+
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 

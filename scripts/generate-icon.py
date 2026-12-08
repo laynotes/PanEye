@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate PanEye (盘眼) macOS app icon assets: PNG (1024x1024) and .icns."""
+"""Generate PanEye (盘眼) app icon assets: PNG (1024x1024), Windows .ico, and macOS .icns."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "assets" / "icon"
 OUT_PNG = ICON_DIR / "paneye-icon-1024.png"
+OUT_ICO = ICON_DIR / "PanEye.ico"
 OUT_ICNS = ICON_DIR / "PanEye.icns"
 
 # 2x supersampled canvas for crisp anti-aliased rendering
@@ -201,6 +202,11 @@ def render_master_icon() -> Image.Image:
     return canvas.resize((1024, 1024), Image.Resampling.LANCZOS)
 
 
+def build_ico(master: Image.Image, out_ico: Path):
+    ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    master.save(out_ico, format="ICO", sizes=ico_sizes)
+
+
 def build_icns(master: Image.Image, out_icns: Path):
     sizes = [
         ("icon_16x16.png", 16),
@@ -231,8 +237,12 @@ def main():
     ICON_DIR.mkdir(parents=True, exist_ok=True)
     master = render_master_icon()
     master.save(OUT_PNG, format="PNG")
-    build_icns(master, OUT_ICNS)
-    print(f"Generated {OUT_PNG} and {OUT_ICNS}")
+    build_ico(master, OUT_ICO)
+    if shutil.which("iconutil") is not None:
+        build_icns(master, OUT_ICNS)
+        print(f"Generated {OUT_PNG}, {OUT_ICO}, and {OUT_ICNS}")
+    else:
+        print(f"Generated {OUT_PNG} and {OUT_ICO} (skipped .icns: macOS iconutil not found)")
 
 
 if __name__ == "__main__":

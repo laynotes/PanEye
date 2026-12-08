@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{Icon, IconName},
     div, prelude::*, px, size,
 };
-use paneye_core::{PriceDirection, format_floating_pill};
+use paneye_core::{PriceDirection, ThemePreference, format_floating_pill};
 
 use crate::{
     platform,
@@ -21,7 +21,7 @@ pub fn target_pill_width(title: &str) -> f32 {
         .chars()
         .map(|c| if c.is_ascii() { 7.2 } else { 12.6 })
         .sum();
-    (text_w + 62.0).clamp(104.0, 240.0)
+    (text_w + 62.0).clamp(104.0, 280.0)
 }
 
 pub struct FloatingPillView {
@@ -29,6 +29,7 @@ pub struct FloatingPillView {
     drag_start: Option<Point<Pixels>>,
     dragged: bool,
     last_width: f32,
+    last_theme: ThemePreference,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -73,6 +74,7 @@ impl FloatingPillView {
             drag_start: None,
             dragged: false,
             last_width: init_width,
+            last_theme: pref,
             _subscriptions: subs,
         }
     }
@@ -88,6 +90,11 @@ impl Render for FloatingPillView {
                 format_floating_pill(&m.core, m.rotate_index),
             )
         };
+
+        if pref != self.last_theme {
+            self.last_theme = pref;
+            sync_gpui_theme(pref, Some(window), cx);
+        }
 
         let desired_w = target_pill_width(&summary.title);
         if (desired_w - self.last_width).abs() > 6.0 {
@@ -157,19 +164,22 @@ impl Render for FloatingPillView {
                         if dx * dx + dy * dy > 9.0 {
                             this.dragged = true;
                             this.drag_start = None;
-                            window.start_window_move();
+                            platform::start_window_drag(window);
                         }
                     }
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _ev: &MouseUpEvent, _window, cx| {
+                cx.listener(|this, _ev: &MouseUpEvent, window, cx| {
                     let was_drag = this.dragged;
                     this.drag_start = None;
                     this.dragged = false;
                     if !was_drag {
-                        cx.defer(|cx| crate::window_manager::toggle_panel(cx));
+                        let pill_bounds = window.bounds();
+                        cx.defer(move |cx| {
+                            crate::window_manager::toggle_panel_from_anchor(pill_bounds, cx)
+                        });
                     }
                 }),
             )
@@ -212,7 +222,10 @@ impl Render for FloatingPillView {
                     })
                     .on_click(move |_, _window, cx| {
                         model_close.update(cx, |m, cx| m.set_floating_pill_enabled(false, cx));
-                        cx.defer(|cx| crate::window_manager::sync_floating_pill(cx));
+                        cx.defer(|cx| {
+                            crate::window_manager::sync_floating_pill(cx);
+                            crate::state::AppModel::refresh_tray_menu(cx);
+                        });
                     })
                     .child(Icon::new(IconName::Close).size(px(10.0))),
             )

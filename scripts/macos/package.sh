@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 HOST_ARCH="$(uname -m)"
@@ -18,7 +18,7 @@ SKIP_BUILD=0
 
 usage() {
   cat << 'EOF'
-Usage: scripts/package-macos.sh [OPTIONS]
+Usage: scripts/macos/package.sh [OPTIONS]
 
 Build and package PanEye (盘眼) into a signed macOS .app bundle and .dmg installer.
 
@@ -26,14 +26,14 @@ Options:
   --arch <arm64|x86_64|universal>  Target architecture (default: host arch)
   --sign <identity>                Codesign identity (default: "-" ad-hoc)
   --notarize-profile <profile>     Keychain profile for xcrun notarytool (optional)
-  --no-dmg                         Only build dist/PanEye.app, skip .dmg creation
+  --no-dmg                         Only build dist/macos/PanEye.app, skip .dmg creation
   --skip-build                     Reuse already compiled release binary
   -h, --help                       Show this help message
 
 Examples:
-  ./scripts/package-macos.sh
-  ./scripts/package-macos.sh --arch universal
-  ./scripts/package-macos.sh --arch universal --sign "Developer ID Application: Name (TEAMID)" --notarize-profile paneye-notary
+  ./scripts/macos/package.sh
+  ./scripts/macos/package.sh --arch universal
+  ./scripts/macos/package.sh --arch universal --sign "Developer ID Application: Name (TEAMID)" --notarize-profile paneye-notary
 EOF
 }
 
@@ -106,7 +106,7 @@ ensure_rust_target() {
   fi
 }
 
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="$ROOT_DIR/dist/macos"
 APP_BUNDLE="$DIST_DIR/PanEye.app"
 APP_EXE="$APP_BUNDLE/Contents/MacOS/PanEye"
 PLIST_PATH="$APP_BUNDLE/Contents/Info.plist"

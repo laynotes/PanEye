@@ -72,13 +72,25 @@ PanEye/
 ├── LICENSE                     # Apache-2.0
 ├── README.md                   # 中文主说明
 ├── README.en.md                # 英文主说明
-├── assets/                     # 应用图标资源（如 PanEye.icns）
-├── scripts/                    # macOS 图标生成与 .app/.dmg 打包脚本
+├── assets/
+│   └── icon/                   # 应用图标资源（PanEye.icns / PanEye.ico / paneye-icon-1024.png / svg）
+├── scripts/
+│   ├── generate-icon.py        # 生成 1024px PNG、Windows .ico 与 macOS .icns
+│   ├── macos/package.sh        # macOS .app 与 .dmg 打包脚本（输出 dist/macos/）
+│   └── windows/
+│       ├── package.ps1         # Windows 便携包 .zip 与 Inno Setup 打包脚本（输出 dist/windows/）
+│       └── installer.iss       # Inno Setup 6 安装包配置模板
 ├── crates/
 │   ├── paneye-core/            # 领域模型、代码规范化、交易日历、QuoteEngine、菜单栏格式化
 │   ├── paneye-providers/       # 腾讯 / 东财 / 新浪实现与离线 fixture 单测
-│   ├── paneye-store/           # 原子 JSON 持久化、损坏备份、LaunchAgent 开机自启
-│   └── paneye-app/             # GPUI Kit + gpui-tray macOS 菜单栏应用与视图
+│   ├── paneye-store/           # 原子 JSON 持久化、损坏备份、跨平台路径与开机自启
+│   └── paneye-app/             # GPUI Kit + gpui-tray 桌面应用
+│       ├── build.rs            # Windows 构建时嵌入 PanEye.ico 与版本信息
+│       ├── resources/paneye.rc
+│       └── src/
+│           ├── macos/          # macOS AppKit 状态栏与定位实现
+│           ├── windows/        # Windows Win32 悬浮条样式、DPI 定位与托盘菜单
+│           └── views/          # 共享自选列表、详情图表、搜索、设置与悬浮条视图
 └── docs/
     ├── README.md               # 中文开发文档索引（本文件）
     ├── README.en.md            # 英文开发文档索引

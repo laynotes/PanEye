@@ -5081,6 +5081,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui-kit",
  "gpui-tray",
  "objc2 0.6.5",
@@ -5093,6 +5094,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5132,6 +5134,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "windows-registry 0.6.1",
 ]
 
 [[package]]
