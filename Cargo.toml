@@ -29,3 +29,9 @@ gpui-kit = "=0.13.0"
 gpui-tray = { version = "0.3.0", default-features = false, features = ["gpui-kit"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "objc2-core-foundation"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
