@@ -190,17 +190,34 @@ pub enum DisplayMode {
     Index,
     Average,
     Multi,
+    IconOnly,
 }
 
 impl DisplayMode {
-    pub const ALL: [DisplayMode; 6] = [
+    pub const ALL: [DisplayMode; 7] = [
         DisplayMode::Leader,
         DisplayMode::Single,
         DisplayMode::Rotate,
         DisplayMode::Index,
         DisplayMode::Average,
         DisplayMode::Multi,
+        DisplayMode::IconOnly,
     ];
+
+    pub const UI_MODES: [DisplayMode; 5] = [
+        DisplayMode::Leader,
+        DisplayMode::Single,
+        DisplayMode::Rotate,
+        DisplayMode::Index,
+        DisplayMode::Average,
+    ];
+
+    pub fn normalize_for_menubar(self) -> Self {
+        match self {
+            Self::Multi | Self::IconOnly => Self::Leader,
+            other => other,
+        }
+    }
 
     pub fn label_zh(self) -> &'static str {
         match self {
@@ -210,6 +227,7 @@ impl DisplayMode {
             Self::Index => "大盘指数",
             Self::Average => "自选均值",
             Self::Multi => "多股极简",
+            Self::IconOnly => "极简图标",
         }
     }
 }
@@ -265,6 +283,10 @@ pub struct AppSettings {
     pub theme: ThemePreference,
     pub autostart: bool,
     pub disclaimer_accepted: bool,
+    pub floating_pill_enabled: bool,
+    pub floating_pill_compact: bool,
+    pub floating_pill_opacity: u8,
+    pub floating_pill_pos: Option<(i32, i32)>,
 }
 
 impl Default for AppSettings {
@@ -280,6 +302,10 @@ impl Default for AppSettings {
             theme: ThemePreference::System,
             autostart: false,
             disclaimer_accepted: false,
+            floating_pill_enabled: false,
+            floating_pill_compact: false,
+            floating_pill_opacity: 90,
+            floating_pill_pos: None,
         }
     }
 }

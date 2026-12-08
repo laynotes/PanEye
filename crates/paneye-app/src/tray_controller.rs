@@ -1,22 +1,11 @@
 use gpui_kit::App;
-use gpui_tray::{Icon, Tray};
+use gpui_tray::Icon;
 use paneye_core::{CoreState, PriceDirection, format_menubar};
 
-pub struct TrayRenderCache {
-    last_title: Option<String>,
-    last_tooltip: Option<String>,
-    last_direction: Option<PriceDirection>,
-}
-
-impl Default for TrayRenderCache {
-    fn default() -> Self {
-        Self {
-            last_title: None,
-            last_tooltip: None,
-            last_direction: None,
-        }
-    }
-}
+#[cfg(target_os = "macos")]
+use crate::macos_status_bar::MacStatusBar;
+#[cfg(not(target_os = "macos"))]
+use gpui_tray::Tray;
 
 pub fn build_status_dot_icon(direction: PriceDirection) -> gpui_tray::Result<Icon> {
     const SIZE: u32 = 20;
@@ -60,38 +49,104 @@ pub fn build_status_dot_icon(direction: PriceDirection) -> gpui_tray::Result<Ico
         .build()
 }
 
-pub fn update_tray(
-    tray: &Tray,
-    cache: &mut TrayRenderCache,
-    state: &CoreState,
-    rotate_idx: usize,
-    cx: &mut App,
-) {
-    let summary = format_menubar(state, rotate_idx);
+pub struct TrayController {
+    #[cfg(target_os = "macos")]
+    inner: MacStatusBar,
+    #[cfg(not(target_os = "macos"))]
+    inner: Tray,
+    #[cfg(not(target_os = "macos"))]
+    last_title: Option<String>,
+    #[cfg(not(target_os = "macos"))]
+    last_tooltip: Option<String>,
+    #[cfg(not(target_os = "macos"))]
+    last_direction: Option<PriceDirection>,
+}
 
-    if cache.last_title.as_deref() != Some(&summary.title) {
-        if let Err(err) = tray.set_title(Some(summary.title.as_str()), cx) {
-            tracing::warn!(error = %err, "failed to update tray title");
-        } else {
-            cache.last_title = Some(summary.title);
+impl TrayController {
+    #[cfg(target_os = "macos")]
+    pub fn new_macos(click_tx: tokio::sync::mpsc::UnboundedSender<()>) -> anyhow::Result<Self> {
+        Ok(Self {
+            inner: MacStatusBar::new(click_tx)?,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn new_fallback(tray: Tray) -> Self {
+        Self {
+            inner: tray,
+            last_title: None,
+            last_tooltip: None,
+            last_direction: None,
         }
     }
 
-    if cache.last_tooltip.as_deref() != Some(&summary.tooltip) {
-        if let Err(err) = tray.set_tooltip(Some(summary.tooltip.as_str()), cx) {
-            tracing::warn!(error = %err, "failed to update tray tooltip");
-        } else {
-            cache.last_tooltip = Some(summary.tooltip);
-        }
-    }
+    pub fn sync_from_state(
+        &mut self,
+        state: &CoreState,
+        rotate_idx: usize,
+        _fit_tier: u8,
+        _cx: &mut App,
+    ) {
+        let summary = format_menubar(state, rotate_idx);
 
-    if cache.last_direction != Some(summary.direction) {
-        if let Ok(icon) = build_status_dot_icon(summary.direction) {
-            if let Err(err) = tray.set_icon(icon, cx) {
-                tracing::warn!(error = %err, "failed to update tray icon");
-            } else {
-                cache.last_direction = Some(summary.direction);
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.apply_summary(&summary);
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.last_title.as_deref() != Some(&summary.title) {
+                let arg = if summary.title.is_empty() {
+                    None
+                } else {
+                    Some(summary.title.as_str())
+                };
+                if self.inner.set_title(arg, _cx).is_ok() {
+                    self.last_title = Some(summary.title);
+                }
             }
+            if self.last_tooltip.as_deref() != Some(&summary.tooltip) {
+                if self.inner.set_tooltip(Some(summary.tooltip.as_str()), _cx).is_ok() {
+                    self.last_tooltip = Some(summary.tooltip);
+                }
+            }
+            if self.last_direction != Some(summary.direction) {
+                if let Ok(icon) = build_status_dot_icon(summary.direction) {
+                    if self.inner.set_icon(icon, _cx).is_ok() {
+                        self.last_direction = Some(summary.direction);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn anchor_rect_cocoa(&self) -> Option<(f64, f64, f64, f64)> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.anchor_rect_cocoa()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    pub fn reset_position_right(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.reset_position_right();
+        }
+    }
+
+    pub fn close(&mut self, _cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.close();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self.inner.close(_cx);
         }
     }
 }

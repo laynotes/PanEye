@@ -1,8 +1,11 @@
+#[cfg(target_os = "macos")]
+mod macos_status_bar;
 mod platform;
 mod state;
 mod theme;
 mod tray_controller;
 mod views;
+mod window_manager;
 
 use std::{
     cell::RefCell,
@@ -14,14 +17,10 @@ use std::{
 };
 
 use chrono::Utc;
-use gpui_kit::{
-    ActivationPolicy, App, AppContext, QuitMode, WindowBackgroundAppearance, WindowDecorations,
-    WindowKind, WindowOptions, px, size,
-};
-use gpui_tray::Tray;
+use gpui_kit::{ActivationPolicy, App, AppContext, QuitMode};
 use paneye_core::{
-    AppSettings, CoreState, DisplayMode, KlinePeriod, PriceDirection, TradingCalendar,
-    display_code, fmt_pct, fmt_price, format_menubar,
+    AppSettings, CoreState, DisplayMode, KlinePeriod, TradingCalendar, display_code, fmt_pct,
+    fmt_price, format_menubar,
 };
 use paneye_providers::ProviderSuite;
 use paneye_store::{AppPaths, default_watchlist, load_settings, load_watchlist};
@@ -29,8 +28,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     state::{AppModel, AppModelGlobal, TrayGlobal},
-    tray_controller::{TrayRenderCache, build_status_dot_icon},
-    views::{PanelView, panel::{PANEL_WIDTH, target_panel_height}},
+    tray_controller::TrayController,
 };
 
 fn install_panic_hook(paths: &AppPaths) {
@@ -78,8 +76,8 @@ fn run_check_quotes() -> anyhow::Result<()> {
             );
         }
 
-        println!("\n=== 6 Menubar Display Modes ===");
-        for mode in DisplayMode::ALL {
+        println!("\n=== Menubar Display Modes ===");
+        for mode in DisplayMode::UI_MODES {
             core.settings.display_mode = mode;
             let summary = format_menubar(&core, 1);
             println!("{:<10} -> {}", mode.label_zh(), summary.title);
@@ -99,69 +97,6 @@ fn run_check_quotes() -> anyhow::Result<()> {
 
         Ok(())
     })
-}
-
-fn toggle_panel(cx: &mut App) {
-    let (model_entity, existing_win, desired_h) = {
-        let model_entity = cx.global::<AppModelGlobal>().model.clone();
-        let m = model_entity.read(cx);
-        (model_entity.clone(), m.panel_window, target_panel_height(m))
-    };
-
-    if let Some(handle) = existing_win {
-        let still_alive = cx.windows().contains(&handle);
-        if still_alive {
-            let _ = handle.update(cx, |_, window, _| {
-                window.remove_window();
-            });
-            model_entity.update(cx, |m, _| {
-                m.panel_window = None;
-            });
-            return;
-        }
-        model_entity.update(cx, |m, _| {
-            m.panel_window = None;
-        });
-    }
-
-    let (window_bounds, display_id) =
-        platform::popup_bounds_near_cursor(size(px(PANEL_WIDTH), px(desired_h)), cx);
-
-    let options = WindowOptions {
-        window_bounds: Some(window_bounds),
-        display_id,
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        window_decorations: Some(WindowDecorations::Client),
-        inactive_frame_interval: Some(Duration::from_secs(60)),
-        ..Default::default()
-    };
-
-    let model_for_win = model_entity.clone();
-    let task = gpui_kit::open_window(options, cx, move |window, wcx| {
-        wcx.new(|vcx| PanelView::new(model_for_win, window, vcx))
-    });
-
-    cx.activate(true);
-    model_entity.update(cx, |m, cx| m.refresh_now(cx));
-
-    cx.spawn(async move |cx| {
-        if let Ok((win_handle, _view)) = task.await {
-            cx.update(|cx| {
-                let entity = cx.global::<AppModelGlobal>().model.clone();
-                entity.update(cx, |m, _| {
-                    m.panel_window = Some(win_handle);
-                });
-            });
-        }
-    })
-    .detach();
 }
 
 fn spawn_quote_poller(cx: &mut App) {
@@ -253,28 +188,30 @@ fn spawn_quote_poller(cx: &mut App) {
     .detach();
 }
 
-fn spawn_rotate_ticker(cx: &mut App) {
+fn spawn_menubar_monitor(cx: &mut App) {
     cx.spawn(async move |cx| {
-        let mut elapsed_secs = 0_u64;
+        let mut ticks = 0_u64;
         loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            elapsed_secs = elapsed_secs.saturating_add(1);
+            cx.background_executor()
+                .timer(Duration::from_secs(1))
+                .await;
+            ticks = ticks.wrapping_add(1);
 
             cx.update(|cx| {
                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
-                let should_sync = model_entity.update(cx, |m, _| {
-                    if m.core.settings.display_mode != DisplayMode::Rotate {
-                        return false;
+                let need_sync = model_entity.update(cx, |m, cx| {
+                    if m.core.settings.display_mode.normalize_for_menubar() == DisplayMode::Rotate {
+                        let interval = m.core.settings.rotate_interval_secs.max(2);
+                        if ticks % interval == 0 {
+                            m.rotate_index = m.rotate_index.wrapping_add(1);
+                            cx.notify();
+                            return true;
+                        }
                     }
-                    let interval = m.core.settings.rotate_interval_secs.max(2);
-                    if elapsed_secs % interval == 0 {
-                        m.rotate_index = m.rotate_index.wrapping_add(1);
-                        true
-                    } else {
-                        false
-                    }
+                    false
                 });
-                if should_sync {
+
+                if need_sync {
                     AppModel::sync_tray(cx);
                 }
             });
@@ -306,10 +243,11 @@ fn main() {
         tracing::warn!(error = %err, "failed to load watchlist; using defaults");
         default_watchlist()
     });
-    let settings = load_settings(&paths).unwrap_or_else(|err| {
+    let mut settings = load_settings(&paths).unwrap_or_else(|err| {
         tracing::warn!(error = %err, "failed to load settings; using defaults");
         AppSettings::default()
     });
+    settings.display_mode = settings.display_mode.normalize_for_menubar();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -319,10 +257,17 @@ fn main() {
     let rt_handle = rt.handle().clone();
     let providers = Arc::new(ProviderSuite::new());
 
-    gpui_kit::application()
+    let app = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx: &mut App| {
+        .with_quit_mode(QuitMode::Explicit);
+
+    app.on_reopen(|cx| {
+        if cx.has_global::<AppModelGlobal>() {
+            window_manager::open_panel_top_right(cx);
+        }
+    });
+
+    app.run(move |cx: &mut App| {
             gpui_kit::init(cx);
             cx.set_activation_policy(ActivationPolicy::Accessory);
 
@@ -337,27 +282,47 @@ fn main() {
             });
             cx.set_global(AppModelGlobal { model });
 
-            let icon = build_status_dot_icon(PriceDirection::Flat)
-                .expect("tray dot icon builds");
-
-            // IMPORTANT: Do not attach `.menu(...)` on macOS so left click triggers `on_activate_with`.
-            let tray = Tray::builder()
-                .icon(icon)
-                .title("盘眼 --")
-                .tooltip("盘眼 PanEye · A股/港股实时看板")
-                .on_activate_with(|_token, cx| {
-                    toggle_panel(cx);
+            #[cfg(target_os = "macos")]
+            let controller = {
+                let (click_tx, mut click_rx) = tokio::sync::mpsc::unbounded_channel();
+                cx.spawn(async move |cx| {
+                    while click_rx.recv().await.is_some() {
+                        cx.update(|cx| {
+                            window_manager::toggle_panel_from_tray(cx);
+                        });
+                    }
                 })
-                .build(cx)
-                .expect("menubar tray builds");
+                .detach();
+                TrayController::new_macos(click_tx).expect("macOS native status item builds")
+            };
+
+            #[cfg(not(target_os = "macos"))]
+            let controller = {
+                use crate::tray_controller::build_status_dot_icon;
+                use gpui_tray::Tray;
+                use paneye_core::PriceDirection;
+                let icon =
+                    build_status_dot_icon(PriceDirection::Flat).expect("tray dot icon builds");
+                let tray = Tray::builder()
+                    .icon(icon)
+                    .title("盘眼 --")
+                    .tooltip("盘眼 PanEye · A股/港股实时看板")
+                    .on_activate_with(|_token, cx| {
+                        window_manager::toggle_panel_from_tray(cx);
+                    })
+                    .build(cx)
+                    .expect("menubar tray builds");
+                TrayController::new_fallback(tray)
+            };
 
             cx.set_global(TrayGlobal {
-                tray,
-                cache: Rc::new(RefCell::new(TrayRenderCache::default())),
+                controller: Rc::new(RefCell::new(controller)),
             });
 
             AppModel::sync_tray(cx);
+            // 悬浮球相关开关与自动拉起暂注释
+            // window_manager::sync_floating_pill(cx);
             spawn_quote_poller(cx);
-            spawn_rotate_ticker(cx);
+            spawn_menubar_monitor(cx);
         });
 }

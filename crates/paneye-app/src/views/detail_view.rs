@@ -1,8 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Entity, FontWeight, Pixels, Point, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, Bounds, Entity, FontWeight, Pixels, Point, SharedString, Window,
+    component::{Icon, IconName},
+    div, prelude::*, px,
 };
 use paneye_core::{
     KlinePeriod, display_code, fmt_amount, fmt_chg, fmt_pct, fmt_price, fmt_volume, infer_market,
@@ -193,13 +194,14 @@ pub fn render_detail_view(
     };
 
     div()
-        .w_full()
+        .size_full()
         .flex()
         .flex_col()
         // Detail head
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(10.0))
                 .py(px(8.0))
                 .border_b_1()
@@ -210,11 +212,12 @@ pub fn render_detail_view(
                 .child(
                     div()
                         .id("detail-back")
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .p(px(4.0))
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .text_size(px(15.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(palette.dim)
                         .hover(|s| s.text_color(palette.text).bg(palette.hover))
                         .on_click(move |_, _window, cx| {
@@ -224,7 +227,7 @@ pub fn render_detail_view(
                                 cx.notify();
                             });
                         })
-                        .child("‹"),
+                        .child(Icon::new(IconName::ChevronLeft).size(px(14.0))),
                 )
                 .child(
                     div()
@@ -256,85 +259,96 @@ pub fn render_detail_view(
                         .child(market.tag_zh()),
                 ),
         )
-        // Price + metrics
+        // Scrollable/flex middle body
         .child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .pt(px(10.0))
-                .pb(px(6.0))
+                .flex_1()
+                .min_h(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(25.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(price_col)
-                                .child(SharedString::from(price_str)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(price_col)
-                                .child(SharedString::from(chg_str)),
-                        ),
-                )
+                // Price + metrics
                 .child(
                     div()
                         .w_full()
+                        .px(px(12.0))
+                        .pt(px(10.0))
+                        .pb(px(6.0))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .flex()
+                                .items_baseline()
                                 .gap(px(8.0))
-                                .child(metric_cell("今开", open_s, palette))
-                                .child(metric_cell("最高", high_s, palette))
-                                .child(metric_cell("最低", low_s, palette)),
+                                .child(
+                                    div()
+                                        .text_size(px(25.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(price_col)
+                                        .child(SharedString::from(price_str)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(price_col)
+                                        .child(SharedString::from(chg_str)),
+                                ),
                         )
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .gap(px(8.0))
-                                .child(metric_cell("昨收", prev_s, palette))
-                                .child(metric_cell("成交量", vol_s, palette))
-                                .child(metric_cell("成交额", amt_s, palette)),
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(8.0))
+                                        .child(metric_cell("今开", open_s, palette))
+                                        .child(metric_cell("最高", high_s, palette))
+                                        .child(metric_cell("最低", low_s, palette)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(8.0))
+                                        .child(metric_cell("昨收", prev_s, palette))
+                                        .child(metric_cell("成交量", vol_s, palette))
+                                        .child(metric_cell("成交额", amt_s, palette)),
+                                ),
                         ),
+                )
+                // Period switcher
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .pt(px(2.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .children(period_buttons),
+                )
+                // Chart wrapper
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .pb(px(8.0))
+                        .child(chart_area),
                 ),
-        )
-        // Period switcher
-        .child(
-            div()
-                .w_full()
-                .px(px(10.0))
-                .pt(px(2.0))
-                .pb(px(4.0))
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .children(period_buttons),
-        )
-        // Chart wrapper
-        .child(
-            div()
-                .w_full()
-                .px(px(8.0))
-                .pb(px(8.0))
-                .child(chart_area),
         )
         // Toolbar
         .child(
             div()
                 .w_full()
-                .px(px(6.0))
+                .flex_shrink_0()
+                .h(px(42.0))
+                .px(px(8.0))
                 .py(px(6.0))
                 .border_t_1()
                 .border_color(palette.divider)
@@ -344,7 +358,8 @@ pub fn render_detail_view(
                 .gap(px(4.0))
                 .child(toolbar_btn(
                     "detail-watch-toggle",
-                    if in_watchlist { "✓ 已自选" } else { "＋ 加自选" },
+                    if in_watchlist { IconName::Check } else { IconName::Plus },
+                    if in_watchlist { "已自选" } else { "加自选" },
                     palette,
                     false,
                     move |_, _, cx| {
@@ -357,13 +372,13 @@ pub fn render_detail_view(
                         });
                     },
                 ))
-                .child(toolbar_btn("detail-set", "⚙ 设置", palette, false, move |_, _, cx| {
+                .child(toolbar_btn("detail-set", IconName::Settings, "设置", palette, false, move |_, _, cx| {
                     model_settings.update(cx, |m, cx| {
                         m.route = PanelRoute::Settings;
                         cx.notify();
                     });
                 }))
-                .child(toolbar_btn("detail-quit", "⏻ 退出", palette, true, |_, _, cx| {
+                .child(toolbar_btn("detail-quit", IconName::CircleX, "退出", palette, true, |_, _, cx| {
                     AppModel::quit_app(cx);
                 })),
         )

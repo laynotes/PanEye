@@ -28,7 +28,39 @@ reqwest = { version = "0.12", features = ["json", "gzip"] }
 gpui-kit = "=0.13.0"
 gpui-tray = { version = "0.3.0", default-features = false, features = ["gpui-kit"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSAttributedString",
+    "NSButton",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSImage",
+    "NSImageRep",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDictionary",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSUserDefaults",
+    "objc2-core-foundation",
+] }
+raw-window-handle = "0.6"
 
 [profile.release]
 lto = "thin"

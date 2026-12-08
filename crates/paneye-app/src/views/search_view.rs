@@ -1,6 +1,9 @@
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, SharedString,
-    component::input::{Input, InputState},
+    component::{
+        Icon, IconName,
+        input::{Input, InputState},
+    },
     div, prelude::*, px,
 };
 use paneye_core::display_code;
@@ -103,12 +106,13 @@ pub fn render_search_view(
     }
 
     div()
-        .w_full()
+        .size_full()
         .flex()
         .flex_col()
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(10.0))
                 .py(px(8.0))
                 .border_b_1()
@@ -119,11 +123,12 @@ pub fn render_search_view(
                 .child(
                     div()
                         .id("search-back")
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .p(px(4.0))
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .text_size(px(15.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(palette.dim)
                         .hover(|s| s.text_color(palette.text).bg(palette.hover))
                         .on_click(move |_, _window, cx| {
@@ -132,7 +137,7 @@ pub fn render_search_view(
                                 cx.notify();
                             });
                         })
-                        .child("‹"),
+                        .child(Icon::new(IconName::ChevronLeft).size(px(14.0))),
                 )
                 .child(
                     div()
@@ -145,6 +150,7 @@ pub fn render_search_view(
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(10.0))
                 .py(px(8.0))
                 .border_b_1()
@@ -164,8 +170,8 @@ pub fn render_search_view(
             div()
                 .id("search-results-scroll")
                 .w_full()
-                .max_h(px(250.0))
-                .min_h(px(120.0))
+                .flex_1()
+                .min_h(px(0.0))
                 .overflow_y_scroll()
                 .p(px(4.0))
                 .flex()

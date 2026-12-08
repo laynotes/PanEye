@@ -1,6 +1,8 @@
 use chrono::{FixedOffset, TimeZone, Utc};
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Entity, FontWeight, SharedString, Window,
+    component::{Icon, IconName},
+    div, prelude::*, px,
 };
 use paneye_core::{
     FlashDirection, TradingCalendar, TradingState, display_code, fmt_pct, fmt_price,
@@ -192,11 +194,12 @@ pub fn render_list_view(
         row = row.child(
             div()
                 .id(SharedString::from(format!("del-{sym_del}")))
-                .px(px(4.0))
-                .py(px(2.0))
+                .p(px(4.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .text_size(px(11.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_color(palette.dim2)
                 .hover(|s| s.text_color(palette.up).bg(palette.badge_bg))
                 .on_click(move |_, _window, cx| {
@@ -204,7 +207,7 @@ pub fn render_list_view(
                         m.remove_stock(&sym_del, cx);
                     });
                 })
-                .child("×"),
+                .child(Icon::new(IconName::Close).size(px(11.0))),
         );
 
         rows.push(row.into_any_element());
@@ -216,13 +219,14 @@ pub fn render_list_view(
     let model_v2 = model_entity.clone();
 
     div()
-        .w_full()
+        .size_full()
         .flex()
         .flex_col()
         // Status head
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(12.0))
                 .py(px(8.0))
                 .border_b_1()
@@ -261,27 +265,30 @@ pub fn render_list_view(
                 .child(
                     div()
                         .id("refresh-btn")
-                        .px(px(4.0))
-                        .py(px(1.0))
+                        .p(px(3.0))
                         .rounded(px(4.0))
                         .cursor_pointer()
-                        .text_size(px(13.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(if is_refreshing {
                             palette.text
                         } else {
                             palette.dim
                         })
+                        .when(is_refreshing, |el| el.opacity(0.6))
                         .hover(|s| s.text_color(palette.text).bg(palette.hover))
                         .on_click(move |_, _window, cx| {
                             model_refresh.update(cx, |m, cx| m.refresh_now(cx));
                         })
-                        .child(if is_refreshing { "…" } else { "⟳" }),
+                        .child(Icon::new(IconName::RefreshCw).size(px(12.0))),
                 ),
         )
         // Compliance micro bar (REQUIREMENTS §3.7)
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(12.0))
                 .py(px(3.0))
                 .border_b_1()
@@ -302,7 +309,8 @@ pub fn render_list_view(
             div()
                 .id("watchlist-scroll")
                 .w_full()
-                .max_h(px(276.0))
+                .flex_1()
+                .min_h(px(0.0))
                 .overflow_y_scroll()
                 .p(px(4.0))
                 .flex()
@@ -326,6 +334,7 @@ pub fn render_list_view(
             el.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .px(px(12.0))
                     .py(px(4.0))
                     .border_t_1()
@@ -339,7 +348,9 @@ pub fn render_list_view(
         .child(
             div()
                 .w_full()
-                .px(px(6.0))
+                .flex_shrink_0()
+                .h(px(42.0))
+                .px(px(8.0))
                 .py(px(6.0))
                 .border_t_1()
                 .border_color(palette.divider)
@@ -347,27 +358,27 @@ pub fn render_list_view(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(toolbar_btn("tb-add", "＋ 添加", palette, false, move |_, _, cx| {
+                .child(toolbar_btn("tb-add", IconName::Plus, "添加", palette, false, move |_, _, cx| {
                     model_add.update(cx, |m, cx| {
                         m.v2_notice = None;
                         m.route = PanelRoute::Search;
                         cx.notify();
                     });
                 }))
-                .child(toolbar_btn("tb-set", "⚙ 设置", palette, false, move |_, _, cx| {
+                .child(toolbar_btn("tb-set", IconName::Settings, "设置", palette, false, move |_, _, cx| {
                     model_settings.update(cx, |m, cx| {
                         m.v2_notice = None;
                         m.route = PanelRoute::Settings;
                         cx.notify();
                     });
                 }))
-                .child(toolbar_btn("tb-v2", "⬚ 主窗口", palette, false, move |_, _, cx| {
+                .child(toolbar_btn("tb-v2", IconName::LayoutDashboard, "主窗口", palette, false, move |_, _, cx| {
                     model_v2.update(cx, |m, cx| {
                         m.v2_notice = Some("三栏大图表主窗口将在 v2 版本开放".to_string());
                         cx.notify();
                     });
                 }))
-                .child(toolbar_btn("tb-quit", "⏻ 退出", palette, true, |_, _, cx| {
+                .child(toolbar_btn("tb-quit", IconName::CircleX, "退出", palette, true, |_, _, cx| {
                     AppModel::quit_app(cx);
                 })),
         )
@@ -376,6 +387,7 @@ pub fn render_list_view(
 
 pub fn toolbar_btn(
     id: &'static str,
+    icon: IconName,
     label: &'static str,
     palette: Palette,
     danger: bool,
@@ -384,14 +396,19 @@ pub fn toolbar_btn(
     div()
         .id(id)
         .flex_1()
-        .py(px(5.0))
-        .px(px(4.0))
+        .min_w(px(0.0))
+        .h(px(28.0))
+        .px(px(6.0))
         .rounded(px(6.0))
         .cursor_pointer()
         .flex()
+        .flex_row()
         .items_center()
         .justify_center()
-        .text_size(px(11.0))
+        .gap(px(4.0))
+        .whitespace_nowrap()
+        .text_size(px(11.5))
+        .line_height(px(14.0))
         .text_color(palette.dim)
         .hover(move |s| {
             s.bg(palette.hover).text_color(if danger {
@@ -401,6 +418,7 @@ pub fn toolbar_btn(
             })
         })
         .on_click(on_click)
+        .child(Icon::new(icon).size(px(12.5)))
         .child(label)
         .into_any_element()
 }

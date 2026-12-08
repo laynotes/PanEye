@@ -10,10 +10,11 @@ pub fn render_disclaimer_view(
     let model_accept = model_entity.clone();
 
     div()
-        .w_full()
+        .size_full()
         .p(px(14.0))
         .flex()
         .flex_col()
+        .justify_between()
         .gap(px(10.0))
         .child(
             div()

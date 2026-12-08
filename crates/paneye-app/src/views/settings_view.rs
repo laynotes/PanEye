@@ -1,4 +1,8 @@
-use gpui_kit::{AnyElement, App, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, App, Entity, FontWeight, SharedString,
+    component::{Icon, IconName},
+    div, prelude::*, px,
+};
 use paneye_core::{DisplayMode, SortMode, Source, ThemePreference, short_name};
 
 use crate::{
@@ -22,7 +26,8 @@ pub fn render_settings_view(
     let mut content = div()
         .id("settings-scroll")
         .w_full()
-        .max_h(px(360.0))
+        .flex_1()
+        .min_h(px(0.0))
         .overflow_y_scroll()
         .p(px(10.0))
         .flex()
@@ -30,7 +35,7 @@ pub fn render_settings_view(
         .gap(px(10.0));
 
     // Display Mode
-    let mode_pills: Vec<AnyElement> = DisplayMode::ALL
+    let mode_pills: Vec<AnyElement> = DisplayMode::UI_MODES
         .iter()
         .map(|&mode| {
             let m_clone = model_entity.clone();
@@ -47,6 +52,160 @@ pub fn render_settings_view(
         })
         .collect();
     content = content.child(section("菜单栏显示模式", mode_pills, palette));
+
+    // Menu bar position reset & adaptive anti-occlusion hint
+    let reset_menubar_btn = pill_btn(
+        "menubar-reset-right",
+        "靠右复位",
+        false,
+        palette,
+        move |_, _, cx| {
+            cx.defer(|cx| AppModel::reset_menubar_position(cx));
+        },
+    );
+    content = content.child(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child("菜单栏位置"),
+                    )
+                    .child(reset_menubar_btn),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(palette.dim2)
+                    .child("默认靠右并记住位置，支持按住 ⌘ 拖动调整"),
+            ),
+    );
+
+    /*
+    // Floating mini pill fallback controls
+    let m_pill_toggle = model_entity.clone();
+    let mut pill_section = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child("悬浮小胶囊（防遮挡兜底）"),
+                )
+                .child(pill_btn(
+                    "toggle-floating-pill",
+                    if settings.floating_pill_enabled {
+                        "已开启"
+                    } else {
+                        "未开启"
+                    },
+                    settings.floating_pill_enabled,
+                    palette,
+                    move |_, _, cx| {
+                        let next = !settings.floating_pill_enabled;
+                        m_pill_toggle.update(cx, |m, cx| m.set_floating_pill_enabled(next, cx));
+                        cx.defer(|cx| crate::window_manager::sync_floating_pill(cx));
+                    },
+                )),
+        );
+
+    if settings.floating_pill_enabled {
+        let m_compact_std = model_entity.clone();
+        let m_compact_min = model_entity.clone();
+        let style_pills = vec![
+            pill_btn(
+                "pill-style-std",
+                "跟随模式",
+                !settings.floating_pill_compact,
+                palette,
+                move |_, _, cx| {
+                    m_compact_std.update(cx, |m, cx| m.set_floating_pill_compact(false, cx));
+                },
+            ),
+            pill_btn(
+                "pill-style-compact",
+                "极简省宽",
+                settings.floating_pill_compact,
+                palette,
+                move |_, _, cx| {
+                    m_compact_min.update(cx, |m, cx| m.set_floating_pill_compact(true, cx));
+                },
+            ),
+        ];
+
+        let opacity_pills: Vec<AnyElement> = [70_u8, 85, 95, 100]
+            .iter()
+            .map(|&op| {
+                let m_op = model_entity.clone();
+                pill_btn(
+                    format!("pill-op-{op}"),
+                    format!("{op}%"),
+                    settings.floating_pill_opacity == op,
+                    palette,
+                    move |_, _, cx| {
+                        m_op.update(cx, |m, cx| m.set_floating_pill_opacity(op, cx));
+                    },
+                )
+            })
+            .collect();
+
+        let reset_btn = pill_btn(
+            "pill-reset-pos",
+            "重置到右上角",
+            false,
+            palette,
+            move |_, _, cx| {
+                cx.defer(|cx| crate::window_manager::reset_floating_pill_position(cx));
+            },
+        );
+
+        pill_section = pill_section
+            .child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(palette.chart_bg)
+                    .border_1()
+                    .border_color(palette.divider)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(section("胶囊样式", style_pills, palette))
+                    .child(section("胶囊不透明度", opacity_pills, palette))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(palette.dim2)
+                                    .child("可拖动至任意位置，单击展开主面板"),
+                            )
+                            .child(reset_btn),
+                    ),
+            );
+    }
+    content = content.child(pill_section);
+    */
 
     // Locked stock selector when Single mode
     if settings.display_mode == DisplayMode::Single && !watchlist.is_empty() {
@@ -268,12 +427,13 @@ pub fn render_settings_view(
     );
 
     div()
-        .w_full()
+        .size_full()
         .flex()
         .flex_col()
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(10.0))
                 .py(px(8.0))
                 .border_b_1()
@@ -284,11 +444,12 @@ pub fn render_settings_view(
                 .child(
                     div()
                         .id("settings-back")
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .p(px(4.0))
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .text_size(px(15.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(palette.dim)
                         .hover(|s| s.text_color(palette.text).bg(palette.hover))
                         .on_click(move |_, _window, cx| {
@@ -301,7 +462,7 @@ pub fn render_settings_view(
                                 cx.notify();
                             });
                         })
-                        .child("‹"),
+                        .child(Icon::new(IconName::ChevronLeft).size(px(14.0))),
                 )
                 .child(
                     div()

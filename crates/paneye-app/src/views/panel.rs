@@ -21,15 +21,15 @@ pub const PANEL_WIDTH: f32 = 304.0;
 
 pub fn target_panel_height(model: &AppModel) -> f32 {
     match &model.route {
-        PanelRoute::Disclaimer => 268.0,
+        PanelRoute::Disclaimer => 280.0,
         PanelRoute::List => {
             let rows = model.core.watchlist.len().clamp(1, 6) as f32;
             let extra = if model.v2_notice.is_some() { 26.0 } else { 0.0 };
-            (rows * 44.0 + 104.0 + extra).clamp(220.0, 410.0)
+            (rows * 48.0 + 114.0 + extra).clamp(240.0, 428.0)
         }
-        PanelRoute::Detail(_) => 376.0,
-        PanelRoute::Search => 352.0,
-        PanelRoute::Settings => 424.0,
+        PanelRoute::Detail(_) => 396.0,
+        PanelRoute::Search => 368.0,
+        PanelRoute::Settings => 436.0,
     }
 }
 
@@ -202,7 +202,10 @@ impl Render for PanelView {
             .id("paneye-panel-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .w(px(PANEL_WIDTH))
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
             .rounded(px(12.0))
             .bg(palette.panel_bg)
             .border_1()

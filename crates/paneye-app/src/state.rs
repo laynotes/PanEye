@@ -8,7 +8,6 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global};
-use gpui_tray::Tray;
 use paneye_core::{
     AppSettings, ChartData, ChartProvider, CoreState, DisplayMode, FlashDirection, KlinePeriod,
     Market, QuoteEngine, SearchResult, SortMode, Source, ThemePreference, WatchlistItem,
@@ -17,7 +16,7 @@ use paneye_providers::ProviderSuite;
 use paneye_store::{AppPaths, save_settings, save_watchlist, set_autostart};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::tray_controller::{TrayRenderCache, update_tray};
+use crate::tray_controller::TrayController;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRoute {
@@ -29,8 +28,7 @@ pub enum PanelRoute {
 }
 
 pub struct TrayGlobal {
-    pub tray: Tray,
-    pub cache: Rc<RefCell<TrayRenderCache>>,
+    pub controller: Rc<RefCell<TrayController>>,
 }
 
 impl Global for TrayGlobal {}
@@ -57,7 +55,12 @@ pub struct AppModel {
     pub is_searching: bool,
     pub search_error: Option<String>,
     pub rotate_index: usize,
+    pub menubar_fit_tier: u8,
     pub panel_window: Option<AnyWindowHandle>,
+    #[allow(dead_code)]
+    pub floating_pill_window: Option<AnyWindowHandle>,
+    #[allow(dead_code)]
+    pub floating_pill_opening: bool,
     pub v2_notice: Option<String>,
     pub autostart_error: Option<String>,
 }
@@ -94,33 +97,45 @@ impl AppModel {
             is_searching: false,
             search_error: None,
             rotate_index: 0,
+            menubar_fit_tier: 0,
             panel_window: None,
+            floating_pill_window: None,
+            floating_pill_opening: false,
             v2_notice: None,
             autostart_error: None,
         }
     }
 
     pub fn sync_tray(cx: &mut App) {
-        let (core, rotate_idx) = {
+        let (core, rotate_idx, fit_tier) = {
             let model = cx.global::<AppModelGlobal>().model.read(cx);
-            (model.core.clone(), model.rotate_index)
+            (model.core.clone(), model.rotate_index, model.menubar_fit_tier)
         };
         if cx.has_global::<TrayGlobal>() {
-            let (tray, cache) = {
-                let global = cx.global::<TrayGlobal>();
-                (global.tray.clone(), global.cache.clone())
-            };
-            let mut guard = cache.borrow_mut();
-            update_tray(&tray, &mut guard, &core, rotate_idx, cx);
+            let controller = cx.global::<TrayGlobal>().controller.clone();
+            controller
+                .borrow_mut()
+                .sync_from_state(&core, rotate_idx, fit_tier, cx);
         }
+    }
+
+    pub fn reset_menubar_position(cx: &mut App) {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        model_entity.update(cx, |m, cx| {
+            m.menubar_fit_tier = 0;
+            cx.notify();
+        });
+        if cx.has_global::<TrayGlobal>() {
+            let controller = cx.global::<TrayGlobal>().controller.clone();
+            controller.borrow_mut().reset_position_right();
+        }
+        Self::sync_tray(cx);
     }
 
     pub fn quit_app(cx: &mut App) {
         if cx.has_global::<TrayGlobal>() {
-            let tray = cx.global::<TrayGlobal>().tray.clone();
-            if let Err(err) = tray.close(cx) {
-                tracing::warn!(error = %err, "failed to close tray on quit");
-            }
+            let controller = cx.global::<TrayGlobal>().controller.clone();
+            controller.borrow_mut().close(cx);
         }
         cx.quit();
     }
@@ -428,6 +443,7 @@ impl AppModel {
 
     pub fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
         self.core.settings.display_mode = mode;
+        self.menubar_fit_tier = 0;
         if mode == DisplayMode::Single && self.core.settings.locked_symbol.is_none() {
             self.core.settings.locked_symbol = self
                 .core
@@ -519,6 +535,42 @@ impl AppModel {
                 self.autostart_error = Some(err.to_string());
             }
         }
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn set_floating_pill_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.core.settings.floating_pill_enabled = enabled;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn set_floating_pill_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.core.settings.floating_pill_compact = compact;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn set_floating_pill_opacity(&mut self, opacity: u8, cx: &mut Context<Self>) {
+        self.core.settings.floating_pill_opacity = opacity.clamp(70, 100);
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn set_floating_pill_pos(&mut self, pos: Option<(i32, i32)>, cx: &mut Context<Self>) {
+        if let (Some((nx, ny)), Some((ox, oy))) = (pos, self.core.settings.floating_pill_pos) {
+            if (nx - ox).abs() < 2 && (ny - oy).abs() < 2 {
+                return;
+            }
+        }
+        if self.core.settings.floating_pill_pos == pos {
+            return;
+        }
+        self.core.settings.floating_pill_pos = pos;
+        let _ = save_settings(&self.paths, &self.core.settings);
         cx.notify();
     }
 }
