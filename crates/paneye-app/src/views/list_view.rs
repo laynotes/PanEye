@@ -1,0 +1,406 @@
+use chrono::{FixedOffset, TimeZone, Utc};
+use gpui_kit::{
+    AnyElement, App, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
+};
+use paneye_core::{
+    FlashDirection, TradingCalendar, TradingState, display_code, fmt_pct, fmt_price,
+};
+
+use crate::{
+    state::{AppModel, PanelRoute},
+    theme::Palette,
+    views::chart_canvas::render_sparkline,
+};
+
+pub fn render_list_view(
+    model_entity: &Entity<AppModel>,
+    palette: Palette,
+    cx: &mut App,
+) -> AnyElement {
+    let model = model_entity.read(cx);
+    let ordered = model.core.ordered_watchlist();
+    let calendar = TradingCalendar::new();
+    let now = Utc::now();
+    let markets: Vec<_> = ordered.iter().map(|w| w.market).collect();
+    let overall_state = calendar.overall_state(&markets, now);
+
+    let any_suspect = model.core.quotes.values().any(|q| q.suspect);
+    let status_dot_col = if model.core.offline {
+        palette.suspect
+    } else if overall_state.is_live() {
+        palette.down
+    } else {
+        palette.dim2
+    };
+
+    let status_label = if model.core.offline {
+        "离线"
+    } else {
+        overall_state.label_zh()
+    };
+
+    let clock_text = model
+        .core
+        .last_updated_ts
+        .and_then(|ts| {
+            let tz = FixedOffset::east_opt(8 * 3600)?;
+            tz.timestamp_opt(ts, 0)
+                .single()
+                .map(|dt| dt.format("%H:%M:%S").to_string())
+        })
+        .unwrap_or_else(|| "--:--:--".to_string());
+
+    let source_label = model.core.active_source.label_zh();
+    let is_refreshing = model.is_refreshing;
+    let v2_notice = model.v2_notice.clone();
+
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(ordered.len());
+    for item in ordered {
+        let sym = item.symbol.clone();
+        let sym_del = sym.clone();
+        let quote = model.core.quotes.get(&sym);
+        let name = quote
+            .map(|q| q.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| item.name.clone());
+        let code = display_code(&sym);
+
+        let (price_str, pct_str, pct_val, price_col, pct_bg) = if let Some(q) = quote {
+            let pct = q.pct_change();
+            (
+                fmt_price(q.price, q.market),
+                fmt_pct(pct),
+                pct,
+                palette.price_color(pct),
+                palette.pct_bg(pct),
+            )
+        } else {
+            ("--".to_string(), "--".to_string(), 0.0, palette.dim, palette.badge_bg)
+        };
+
+        let flash_bg = model
+            .flash_map
+            .get(&sym)
+            .map(|(dir, _)| match dir {
+                FlashDirection::Up => palette.up_flash,
+                FlashDirection::Down => palette.down_flash,
+            });
+
+        let spark_el = model.core.sparklines.get(&sym).and_then(|pts| {
+            if pts.len() >= 2 {
+                let prev = quote.map(|q| q.prev_close).unwrap_or(pts[0]);
+                Some(render_sparkline(pts, prev, pct_val >= 0.0, palette))
+            } else {
+                None
+            }
+        });
+
+        let badge = item.market.short_badge_zh();
+        let model_for_open = model_entity.clone();
+        let model_for_del = model_entity.clone();
+
+        let mut row = div()
+            .id(SharedString::from(format!("row-{sym}")))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(7.0))
+            .when_some(flash_bg, |el, bg| el.bg(bg))
+            .hover(|s| s.bg(palette.hover));
+
+        // Left/center clickable area -> open detail
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("open-{sym}")))
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(move |_, _window, cx| {
+                    model_for_open.update(cx, |m, cx| {
+                        m.open_detail(sym.clone(), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text)
+                                        .truncate()
+                                        .child(SharedString::from(name)),
+                                )
+                                .when_some(badge, |el, b| {
+                                    el.child(
+                                        div()
+                                            .px(px(3.0))
+                                            .rounded(px(3.0))
+                                            .bg(palette.badge_bg)
+                                            .text_size(px(9.0))
+                                            .text_color(palette.dim)
+                                            .child(SharedString::from(b)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(palette.dim2)
+                                .child(SharedString::from(code)),
+                        ),
+                )
+                .when_some(spark_el, |el, spark| el.child(spark))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(price_col)
+                        .child(SharedString::from(price_str)),
+                )
+                .child(
+                    div()
+                        .min_w(px(56.0))
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(pct_bg)
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(price_col)
+                        .child(SharedString::from(pct_str)),
+                ),
+        );
+
+        // Trailing delete button
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("del-{sym_del}")))
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(palette.dim2)
+                .hover(|s| s.text_color(palette.up).bg(palette.badge_bg))
+                .on_click(move |_, _window, cx| {
+                    model_for_del.update(cx, |m, cx| {
+                        m.remove_stock(&sym_del, cx);
+                    });
+                })
+                .child("×"),
+        );
+
+        rows.push(row.into_any_element());
+    }
+
+    let model_refresh = model_entity.clone();
+    let model_add = model_entity.clone();
+    let model_settings = model_entity.clone();
+    let model_v2 = model_entity.clone();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        // Status head
+        .child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(palette.divider)
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(
+                    div()
+                        .size(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(status_dot_col),
+                )
+                .child(SharedString::from(status_label))
+                .child(
+                    div()
+                        .text_color(palette.dim2)
+                        .child(SharedString::from(source_label)),
+                )
+                .when(any_suspect, |el| {
+                    el.child(
+                        div()
+                            .size(px(6.0))
+                            .rounded(px(3.0))
+                            .bg(palette.suspect),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_color(palette.dim)
+                        .child(SharedString::from(clock_text)),
+                )
+                .child(
+                    div()
+                        .id("refresh-btn")
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(13.0))
+                        .text_color(if is_refreshing {
+                            palette.text
+                        } else {
+                            palette.dim
+                        })
+                        .hover(|s| s.text_color(palette.text).bg(palette.hover))
+                        .on_click(move |_, _window, cx| {
+                            model_refresh.update(cx, |m, cx| m.refresh_now(cx));
+                        })
+                        .child(if is_refreshing { "…" } else { "⟳" }),
+                ),
+        )
+        // Compliance micro bar (REQUIREMENTS §3.7)
+        .child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(3.0))
+                .border_b_1()
+                .border_color(palette.divider)
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(9.5))
+                .text_color(palette.dim2)
+                .child("非官方公开数据源 · 仅供参考")
+                .when(
+                    overall_state == TradingState::Closed || overall_state == TradingState::Holiday,
+                    |el| el.child("休市时段低频同步"),
+                ),
+        )
+        // Watchlist rows
+        .child(
+            div()
+                .id("watchlist-scroll")
+                .w_full()
+                .max_h(px(276.0))
+                .overflow_y_scroll()
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .when(rows.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .py(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .text_color(palette.dim)
+                            .child("暂无自选，点击下方「添加」"),
+                    )
+                })
+                .children(rows),
+        )
+        .when_some(v2_notice, |el, msg| {
+            el.child(
+                div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .border_t_1()
+                    .border_color(palette.divider)
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(msg)),
+            )
+        })
+        // Bottom toolbar
+        .child(
+            div()
+                .w_full()
+                .px(px(6.0))
+                .py(px(6.0))
+                .border_t_1()
+                .border_color(palette.divider)
+                .bg(palette.toolbar_bg)
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(toolbar_btn("tb-add", "＋ 添加", palette, false, move |_, _, cx| {
+                    model_add.update(cx, |m, cx| {
+                        m.v2_notice = None;
+                        m.route = PanelRoute::Search;
+                        cx.notify();
+                    });
+                }))
+                .child(toolbar_btn("tb-set", "⚙ 设置", palette, false, move |_, _, cx| {
+                    model_settings.update(cx, |m, cx| {
+                        m.v2_notice = None;
+                        m.route = PanelRoute::Settings;
+                        cx.notify();
+                    });
+                }))
+                .child(toolbar_btn("tb-v2", "⬚ 主窗口", palette, false, move |_, _, cx| {
+                    model_v2.update(cx, |m, cx| {
+                        m.v2_notice = Some("三栏大图表主窗口将在 v2 版本开放".to_string());
+                        cx.notify();
+                    });
+                }))
+                .child(toolbar_btn("tb-quit", "⏻ 退出", palette, true, |_, _, cx| {
+                    AppModel::quit_app(cx);
+                })),
+        )
+        .into_any_element()
+}
+
+pub fn toolbar_btn(
+    id: &'static str,
+    label: &'static str,
+    palette: Palette,
+    danger: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex_1()
+        .py(px(5.0))
+        .px(px(4.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.0))
+        .text_color(palette.dim)
+        .hover(move |s| {
+            s.bg(palette.hover).text_color(if danger {
+                palette.up
+            } else {
+                palette.text
+            })
+        })
+        .on_click(on_click)
+        .child(label)
+        .into_any_element()
+}

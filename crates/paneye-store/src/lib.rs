@@ -1,0 +1,185 @@
+pub mod autostart;
+pub mod settings;
+pub mod watchlist;
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Serialize, de::DeserializeOwned};
+use thiserror::Error;
+
+pub use autostart::{LAUNCH_AGENT_LABEL, is_autostart_enabled, set_autostart};
+pub use settings::{load_settings, save_settings};
+pub use watchlist::{default_watchlist, load_watchlist, save_watchlist};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub data_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub launch_agents_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn default_macos() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        Self {
+            data_dir: home.join("Library/Application Support/PanEye"),
+            logs_dir: home.join("Library/Logs/PanEye"),
+            launch_agents_dir: home.join("Library/LaunchAgents"),
+        }
+    }
+
+    pub fn from_base_dir(base: PathBuf) -> Self {
+        Self {
+            data_dir: base.join("data"),
+            logs_dir: base.join("logs"),
+            launch_agents_dir: base.join("launch_agents"),
+        }
+    }
+
+    pub fn watchlist_path(&self) -> PathBuf {
+        self.data_dir.join("watchlist.json")
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn launch_agent_plist_path(&self) -> PathBuf {
+        self.launch_agents_dir
+            .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
+    }
+}
+
+pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
+
+    let bytes = serde_json::to_vec_pretty(value)?;
+    {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+pub fn load_json_with_backup<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let raw = fs::read_to_string(path)?;
+    match serde_json::from_str::<T>(&raw) {
+        Ok(val) => Ok(Some(val)),
+        Err(err) => {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("corrupt.json");
+            let backup_path = path.with_file_name(format!("{file_name}.corrupt.{ts}.bak"));
+            tracing::warn!(
+                path = %path.display(),
+                backup = %backup_path.display(),
+                error = %err,
+                "corrupt JSON file backed up; falling back to defaults"
+            );
+            let _ = fs::rename(path, backup_path);
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use paneye_core::{DisplayMode, Market, WatchlistItem};
+
+    use super::*;
+
+    fn temp_paths(name: &str) -> AppPaths {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("paneye_store_test_{name}_{ts}"));
+        AppPaths::from_base_dir(dir)
+    }
+
+    #[test]
+    fn watchlist_roundtrip_and_corrupt_backup() {
+        let paths = temp_paths("watchlist");
+        let list = vec![WatchlistItem {
+            symbol: "sh600519".into(),
+            name: "贵州茅台".into(),
+            market: Market::A,
+        }];
+        save_watchlist(&paths, &list).unwrap();
+        let loaded = load_watchlist(&paths).unwrap();
+        assert_eq!(loaded, list);
+
+        // Corrupt the file and verify backup + default fallback
+        fs::write(paths.watchlist_path(), "{not valid json").unwrap();
+        let recovered = load_watchlist(&paths).unwrap();
+        assert_eq!(recovered, default_watchlist());
+
+        let backups: Vec<_> = fs::read_dir(&paths.data_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1);
+
+        let _ = fs::remove_dir_all(paths.data_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn settings_and_autostart_roundtrip() {
+        let paths = temp_paths("settings");
+        let mut s = paneye_core::AppSettings::default();
+        s.display_mode = DisplayMode::Multi;
+        s.disclaimer_accepted = true;
+        save_settings(&paths, &s).unwrap();
+        let loaded = load_settings(&paths).unwrap();
+        assert_eq!(loaded, s);
+
+        let exe = Path::new("/Applications/PanEye.app/Contents/MacOS/paneye-app");
+        set_autostart(&paths, true, exe).unwrap();
+        assert!(is_autostart_enabled(&paths));
+        let plist = fs::read_to_string(paths.launch_agent_plist_path()).unwrap();
+        assert!(plist.contains(LAUNCH_AGENT_LABEL));
+        assert!(plist.contains("/Applications/PanEye.app/Contents/MacOS/paneye-app"));
+
+        set_autostart(&paths, false, exe).unwrap();
+        assert!(!is_autostart_enabled(&paths));
+
+        let _ = fs::remove_dir_all(paths.data_dir.parent().unwrap());
+    }
+}

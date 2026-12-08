@@ -1,0 +1,22 @@
+[package]
+name = "paneye-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+gpui-kit.workspace = true
+gpui-tray.workspace = true
+paneye-core = { path = "../paneye-core" }
+paneye-providers = { path = "../paneye-providers" }
+paneye-store = { path = "../paneye-store" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/paneye-core",
+    "crates/paneye-providers",
+    "crates/paneye-store",
+    "crates/paneye-app",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+encoding_rs = "0.8"
+reqwest = { version = "0.12", features = ["json", "gzip"] }
+gpui-kit = "=0.13.0"
+gpui-tray = { version = "0.3.0", default-features = false, features = ["gpui-kit"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "objc2-core-foundation"] }
