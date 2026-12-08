@@ -21,10 +21,11 @@ pub fn render_list_view(
 ) -> AnyElement {
     let model = model_entity.read(cx);
     let ordered = model.core.ordered_watchlist();
-    let calendar = TradingCalendar::new();
+    let calendar = TradingCalendar::shared();
     let now = Utc::now();
     let markets: Vec<_> = ordered.iter().map(|w| w.market).collect();
     let overall_state = calendar.overall_state(&markets, now);
+    let auto_poll_allowed = model.is_auto_poll_allowed(now);
 
     let any_suspect = model.core.quotes.values().any(|q| q.suspect);
     let status_dot_col = if model.core.offline {
@@ -206,6 +207,7 @@ pub fn render_list_view(
                     model_for_del.update(cx, |m, cx| {
                         m.remove_stock(&sym_del, cx);
                     });
+                    AppModel::sync_tray(cx);
                 })
                 .child(Icon::new(IconName::Close).size(px(11.0))),
         );
@@ -299,8 +301,13 @@ pub fn render_list_view(
                 .text_size(px(9.5))
                 .text_color(palette.dim2)
                 .child("非官方公开数据源 · 仅供参考")
+                .when(!auto_poll_allowed, |el| {
+                    el.child("非轮询时段 · 已暂停自动请求")
+                })
                 .when(
-                    overall_state == TradingState::Closed || overall_state == TradingState::Holiday,
+                    auto_poll_allowed
+                        && (overall_state == TradingState::Closed
+                            || overall_state == TradingState::Holiday),
                     |el| el.child("休市时段低频同步"),
                 ),
         )

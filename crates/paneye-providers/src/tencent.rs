@@ -107,10 +107,10 @@ impl ChartProvider for TencentProvider {
                 .await
                 .map_err(map_reqwest_err)?;
 
-            if let Ok(candles) = parse_tencent_kline_json(&resp, &canonical, KlinePeriod::Min5) {
-                if !candles.is_empty() {
-                    return Ok(candles);
-                }
+            if let Ok(candles) = parse_tencent_kline_json(&resp, &canonical, KlinePeriod::Min5)
+                && !candles.is_empty()
+            {
+                return Ok(candles);
             }
 
             // HK stocks do not support mkline on ifzq; fall back to aggregating 1-minute intraday bars.
@@ -317,7 +317,7 @@ pub fn parse_tencent_minute_json(
             continue;
         }
         let hhmm = cols[0];
-        let time = if hhmm.len() == 4 {
+        let time = if hhmm.len() == 4 && hhmm.is_ascii() {
             format!("{}:{}", &hhmm[..2], &hhmm[2..])
         } else {
             hhmm.to_string()
@@ -469,11 +469,11 @@ pub fn aggregate_minute_to_5min(points: &[MinutePoint]) -> Vec<Candle> {
 }
 
 fn five_min_bucket(hhmm: &str) -> String {
-    if let Some((h_str, m_str)) = hhmm.split_once(':') {
-        if let (Ok(h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>()) {
-            let bucket_m = (m / 5) * 5;
-            return format!("{h:02}:{bucket_m:02}");
-        }
+    if let Some((h_str, m_str)) = hhmm.split_once(':')
+        && let (Ok(h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>())
+    {
+        let bucket_m = (m / 5) * 5;
+        return format!("{h:02}:{bucket_m:02}");
     }
     hhmm.to_string()
 }

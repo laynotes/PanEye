@@ -175,7 +175,11 @@ fn open_panel_at(
     });
 
     cx.activate(true);
-    model_entity.update(cx, |m, cx| m.refresh_now(cx));
+    model_entity.update(cx, |m, cx| {
+        if m.is_auto_poll_allowed(chrono::Utc::now()) {
+            m.refresh_now(cx);
+        }
+    });
 
     cx.spawn(async move |cx| {
         if let Ok((win_handle, _view)) = task.await {
@@ -306,12 +310,12 @@ pub fn reset_floating_pill_position(cx: &mut App) {
         (model_entity, existing_win)
     };
 
-    if let Some(handle) = existing_win {
-        if cx.windows().contains(&handle) {
-            let _ = handle.update(cx, |_, window, _| {
-                window.remove_window();
-            });
-        }
+    if let Some(handle) = existing_win
+        && cx.windows().contains(&handle)
+    {
+        let _ = handle.update(cx, |_, window, _| {
+            window.remove_window();
+        });
     }
 
     model_entity.update(cx, |m, cx| {

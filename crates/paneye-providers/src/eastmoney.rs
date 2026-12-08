@@ -197,12 +197,11 @@ fn scale_if_needed(val: Option<&Value>, decimals: Option<i64>) -> f64 {
     if let Some(f) = v.as_f64() {
         // When `fltt=2` is honored, Eastmoney returns direct floating point numbers.
         // If integer scaling is returned (f152/f59 set and value looks unscaled integer), scale down.
-        if v.is_i64() {
-            if let Some(dec) = decimals {
-                if (1..=4).contains(&dec) {
-                    return f / 10_f64.powi(dec as i32);
-                }
-            }
+        if v.is_i64()
+            && let Some(dec) = decimals
+            && (1..=4).contains(&dec)
+        {
+            return f / 10_f64.powi(dec as i32);
         }
         return f;
     }

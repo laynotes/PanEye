@@ -6,11 +6,12 @@ pub mod provider;
 pub mod state;
 pub mod symbol;
 
-pub use calendar::TradingCalendar;
+pub use calendar::{TradingCalendar, fmt_minute_of_day};
 pub use engine::{QuoteEngine, SourceHealth, cross_check_diff_pct};
 pub use format::{
-    ColoredSpan, MenubarSummary, PriceDirection, arrow_of, fmt_amount, fmt_chg, fmt_pct,
-    fmt_price, fmt_volume, format_floating_pill, format_menubar, format_menubar_tier, short_name,
+    ColoredSpan, MAX_MENUBAR_NAME_UNITS, MenubarSummary, PriceDirection, arrow_of,
+    fit_menubar_name, fmt_amount, fmt_chg, fmt_menubar_pct, fmt_pct, fmt_price, fmt_volume,
+    format_floating_pill, format_menubar, format_menubar_tier, short_name,
 };
 pub use model::{
     AppSettings, Candle, ChartData, DisplayMode, KlinePeriod, Market, MinutePoint, Quote,

@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 pub use autostart::{LAUNCH_AGENT_LABEL, is_autostart_enabled, set_autostart};
@@ -112,6 +112,10 @@ impl AppPaths {
         self.data_dir.join("settings.json")
     }
 
+    pub fn quote_cache_path(&self) -> PathBuf {
+        self.data_dir.join("quotes_cache.json")
+    }
+
     pub fn launch_agent_plist_path(&self) -> PathBuf {
         self.launch_agents_dir
             .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
@@ -130,13 +134,46 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Resul
     let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
 
     let bytes = serde_json::to_vec_pretty(value)?;
-    {
+    let write_res: Result<(), std::io::Error> = (|| {
         let mut file = fs::File::create(&tmp_path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
-    fs::rename(&tmp_path, path)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuoteCache {
+    pub saved_ts: i64,
+    pub quotes: Vec<paneye_core::Quote>,
+}
+
+pub fn load_quote_cache(paths: &AppPaths) -> Option<QuoteCache> {
+    match load_json_with_backup::<QuoteCache>(&paths.quote_cache_path()) {
+        Ok(cache) => cache,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load quote cache");
+            None
+        }
+    }
+}
+
+pub fn save_quote_cache(
+    paths: &AppPaths,
+    quotes: &[paneye_core::Quote],
+    saved_ts: i64,
+) -> Result<(), StoreError> {
+    let payload = QuoteCache {
+        saved_ts,
+        quotes: quotes.to_vec(),
+    };
+    atomic_write_json(&paths.quote_cache_path(), &payload)
 }
 
 pub fn load_json_with_backup<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
@@ -216,9 +253,11 @@ mod tests {
     #[test]
     fn settings_and_autostart_roundtrip() {
         let paths = temp_paths("settings");
-        let mut s = paneye_core::AppSettings::default();
-        s.display_mode = DisplayMode::Multi;
-        s.disclaimer_accepted = true;
+        let s = paneye_core::AppSettings {
+            display_mode: DisplayMode::Multi,
+            disclaimer_accepted: true,
+            ..Default::default()
+        };
         save_settings(&paths, &s).unwrap();
         let loaded = load_settings(&paths).unwrap();
         assert_eq!(loaded, s);
@@ -264,5 +303,38 @@ mod tests {
         );
         assert_eq!(fallback.data_dir, PathBuf::from(r"C:\Users\demo").join("PanEye"));
         assert_eq!(fallback.logs_dir, fallback.data_dir.join("Logs"));
+    }
+
+    #[test]
+    fn quote_cache_roundtrip() {
+        let paths = temp_paths("quotes_cache");
+        assert!(load_quote_cache(&paths).is_none());
+
+        let quote = paneye_core::Quote {
+            symbol: "sh600519".into(),
+            name: "贵州茅台".into(),
+            market: Market::A,
+            price: 1502.0,
+            prev_close: 1532.88,
+            open: 1530.0,
+            high: 1535.0,
+            low: 1499.0,
+            volume: 40335.0,
+            amount: 6_113_999_599.0,
+            turnover_pct: Some(0.32),
+            bid: [None; 5],
+            ask: [None; 5],
+            ts: 1_700_000_000,
+            source: paneye_core::Source::Tencent,
+            delayed: false,
+            suspect: false,
+            state: paneye_core::TradingState::Closed,
+        };
+        save_quote_cache(&paths, std::slice::from_ref(&quote), 1_700_000_123).unwrap();
+        let loaded = load_quote_cache(&paths).expect("quote cache loads");
+        assert_eq!(loaded.saved_ts, 1_700_000_123);
+        assert_eq!(loaded.quotes, vec![quote]);
+
+        let _ = fs::remove_dir_all(paths.data_dir.parent().unwrap());
     }
 }

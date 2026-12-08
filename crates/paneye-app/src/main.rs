@@ -32,7 +32,9 @@ use paneye_core::{
     fmt_price, format_menubar,
 };
 use paneye_providers::ProviderSuite;
-use paneye_store::{AppPaths, default_watchlist, load_settings, load_watchlist};
+use paneye_store::{
+    AppPaths, default_watchlist, load_quote_cache, load_settings, load_watchlist,
+};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -111,17 +113,26 @@ fn run_check_quotes() -> anyhow::Result<()> {
 fn spawn_quote_poller(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
-            let (model_entity, symbols, poll_secs, runtime, engine) = cx.update(|cx| {
+            let (model_entity, allowed, symbols, poll_secs, runtime, engine) = cx.update(|cx| {
                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
                 let m = model_entity.read(cx);
+                let allowed = m.is_auto_poll_allowed(Utc::now());
                 (
                     model_entity.clone(),
+                    allowed,
                     m.core.symbols(),
                     m.core.settings.poll_interval_secs,
                     m.runtime.clone(),
                     m.engine.clone(),
                 )
             });
+
+            if !allowed {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                continue;
+            }
 
             let mut sleep_secs = poll_secs.max(2);
             if !symbols.is_empty() {
@@ -137,28 +148,11 @@ fn spawn_quote_poller(cx: &mut App) {
                 if let Ok((res, active_source, backoff)) = rx.await {
                     let (had_flashes, recommended_secs) = cx.update(|cx| {
                         let flashed = model_entity.update(cx, |m, cx| {
-                            m.core.active_source = active_source;
-                            let mut had_flashes = false;
-                            match res {
-                                Ok(quotes) => {
-                                    let now_inst = std::time::Instant::now();
-                                    let f = m.core.apply_quotes(quotes);
-                                    for (sym, dir) in f {
-                                        m.flash_map.insert(sym, (dir, now_inst));
-                                        had_flashes = true;
-                                    }
-                                    m.core.last_updated_ts = Some(Utc::now().timestamp());
-                                    m.core.last_error = None;
-                                    m.core.offline = false;
-                                }
-                                Err(err) => {
-                                    m.core.last_error = Some(err.to_string());
-                                    m.core.offline = true;
-                                }
-                            }
+                            let had_flashes =
+                                m.apply_quote_fetch_result(res, active_source, false);
                             let markets: Vec<_> =
                                 m.core.watchlist.iter().map(|w| w.market).collect();
-                            let cal = TradingCalendar::new();
+                            let cal = TradingCalendar::shared();
                             let overall = cal.overall_state(&markets, Utc::now());
                             let rec = cal.recommended_poll_secs(
                                 m.core.settings.poll_interval_secs,
@@ -211,7 +205,7 @@ fn spawn_menubar_monitor(cx: &mut App) {
                 let need_sync = model_entity.update(cx, |m, cx| {
                     if m.core.settings.display_mode.normalize_for_menubar() == DisplayMode::Rotate {
                         let interval = m.core.settings.rotate_interval_secs.max(2);
-                        if ticks % interval == 0 {
+                        if ticks.is_multiple_of(interval) {
                             m.rotate_index = m.rotate_index.wrapping_add(1);
                             cx.notify();
                             return true;
@@ -258,6 +252,7 @@ fn main() {
         AppSettings::default()
     });
     settings.display_mode = settings.display_mode.normalize_for_menubar();
+    let cached_quotes = load_quote_cache(&paths);
     #[cfg(target_os = "windows")]
     if !settings_existed {
         settings.floating_pill_enabled = true;
@@ -291,6 +286,7 @@ fn main() {
                 AppModel::new(
                     watchlist,
                     settings,
+                    cached_quotes,
                     paths,
                     rt_handle,
                     providers,

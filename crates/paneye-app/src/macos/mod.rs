@@ -4,31 +4,47 @@ pub mod status_bar;
 
 use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px};
 
+fn ns_window_from_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    let handle = raw_window_handle::HasWindowHandle::window_handle(window).ok()?;
+    let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    unsafe {
+        let ns_view = appkit.ns_view.as_ptr().cast::<objc2_app_kit::NSView>();
+        (*ns_view).window()
+    }
+}
+
 #[allow(dead_code)]
 pub fn configure_floating_hud_window(window: &Window) {
     use objc2::runtime::{AnyObject, Bool};
-    use objc2_app_kit::{NSColor, NSView, NSWindowStyleMask};
+    use objc2_app_kit::{NSColor, NSWindowStyleMask};
 
-    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
-        if let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw() {
-            unsafe {
-                let ns_view = appkit.ns_view.as_ptr().cast::<NSView>();
-                if let Some(ns_window) = (*ns_view).window() {
-                    let clear = NSColor::clearColor();
-                    ns_window.setStyleMask(
-                        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                    );
-                    ns_window.setOpaque(false);
-                    ns_window.setBackgroundColor(Some(&clear));
-                    ns_window.setHasShadow(true);
+    if let Some(ns_window) = ns_window_from_window(window) {
+        let clear = NSColor::clearColor();
+        ns_window.setStyleMask(
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+        );
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(Some(&clear));
+        ns_window.setHasShadow(true);
 
-                    let raw_win: *const AnyObject =
-                        objc2::rc::Retained::as_ptr(&ns_window).cast();
-                    let _: () = objc2::msg_send![raw_win, setHidesOnDeactivate: Bool::NO];
-                    let _: () = objc2::msg_send![raw_win, setFloatingPanel: Bool::YES];
-                }
-            }
+        unsafe {
+            let raw_win: *const AnyObject = objc2::rc::Retained::as_ptr(&ns_window).cast();
+            let _: () = objc2::msg_send![raw_win, setHidesOnDeactivate: Bool::NO];
+            let _: () = objc2::msg_send![raw_win, setFloatingPanel: Bool::YES];
         }
+    }
+}
+
+pub fn configure_popup_panel_window(window: &Window) {
+    use objc2_app_kit::NSFloatingWindowLevel;
+
+    if let Some(ns_window) = ns_window_from_window(window) {
+        // GPUI's `WindowKind::PopUp` defaults to `NSPopUpMenuWindowLevel` (101), which covers
+        // the macOS IME candidate window; `NSFloatingWindowLevel` (3) stays above normal/fullscreen
+        // windows while allowing IME candidates to appear on top.
+        ns_window.setLevel(NSFloatingWindowLevel);
     }
 }
 

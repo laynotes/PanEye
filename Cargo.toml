@@ -39,14 +39,14 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSFontDescriptor",
     "NSImage",
     "NSImageRep",
+    "NSParagraphStyle",
     "NSResponder",
-    "NSRunningApplication",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSView",
     "NSWindow",
-    "NSWorkspace",
     "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [

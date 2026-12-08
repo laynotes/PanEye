@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Utc, Weekday};
 use serde::Deserialize;
 
-use crate::model::{Market, TradingState};
+use crate::model::{AppSettings, Market, TradingState};
 
 const HOLIDAYS_JSON: &str = include_str!("holidays.json");
 
@@ -27,6 +27,11 @@ impl Default for TradingCalendar {
 }
 
 impl TradingCalendar {
+    pub fn shared() -> &'static TradingCalendar {
+        static SHARED: OnceLock<TradingCalendar> = OnceLock::new();
+        SHARED.get_or_init(Self::new)
+    }
+
     pub fn new() -> Self {
         let parsed: HolidayFile = serde_json::from_str(HOLIDAYS_JSON).unwrap_or(HolidayFile {
             cn_holidays: Vec::new(),
@@ -91,6 +96,55 @@ impl TradingCalendar {
             TradingState::Lunch => 30,
             TradingState::Closed | TradingState::Holiday => 60,
         }
+    }
+
+    pub fn is_auto_poll_allowed(
+        &self,
+        settings: &AppSettings,
+        markets: &[Market],
+        now_utc: DateTime<Utc>,
+    ) -> bool {
+        if !settings.poll_window_enabled {
+            return true;
+        }
+        let local = now_utc.with_timezone(&self.tz);
+        if settings.poll_weekdays_only {
+            if matches!(local.weekday(), Weekday::Sat | Weekday::Sun) {
+                return false;
+            }
+            if self.overall_state(markets, now_utc) == TradingState::Holiday {
+                return false;
+            }
+        }
+        let start = settings.poll_start_minute.min(1439);
+        let end = settings.poll_end_minute.min(1440);
+        if start >= end {
+            return false;
+        }
+        let time = local.time();
+        let Some(start_t) = NaiveTime::from_hms_opt(u32::from(start / 60), u32::from(start % 60), 0)
+        else {
+            return false;
+        };
+        if end >= 1440 {
+            time >= start_t
+        } else {
+            let Some(end_t) =
+                NaiveTime::from_hms_opt(u32::from(end / 60), u32::from(end % 60), 0)
+            else {
+                return false;
+            };
+            time >= start_t && time <= end_t
+        }
+    }
+}
+
+pub fn fmt_minute_of_day(minute: u16) -> String {
+    let clamped = minute.min(1440);
+    if clamped >= 1440 {
+        "24:00".to_string()
+    } else {
+        format!("{:02}:{:02}", clamped / 60, clamped % 60)
     }
 }
 
@@ -191,5 +245,64 @@ mod tests {
         assert_eq!(cal.market_state(Market::A, bj_dt(2026, 12, 25, 10, 0)), TradingState::Trading);
         // Saturday 2026-12-05
         assert_eq!(cal.market_state(Market::A, bj_dt(2026, 12, 5, 10, 0)), TradingState::Closed);
+    }
+
+    #[test]
+    fn respects_auto_poll_window_settings() {
+        let cal = TradingCalendar::shared();
+        let mut settings = AppSettings::default();
+        let markets = [Market::A, Market::Hk];
+
+        let bj_sec = |y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32| -> DateTime<Utc> {
+            let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+            tz.with_ymd_and_hms(y, m, d, hh, mm, ss)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+
+        // Tuesday 2026-12-08: default Workdays 09:00..=16:00
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 8, 59, 59)));
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 9, 0, 0)));
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 12, 30, 0)));
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 16, 0, 0)));
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 16, 0, 1)));
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 20, 4, 0)));
+
+        // Weekend Saturday 2026-12-05
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 5, 10, 0, 0)));
+        settings.poll_weekdays_only = false;
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 5, 10, 0, 0)));
+        settings.poll_weekdays_only = true;
+
+        // National Day holiday 2026-10-01
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 10, 1, 10, 0, 0)));
+
+        // HK Christmas 2026-12-25: A-share is open so mixed watchlist is allowed, HK-only is not
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 25, 10, 0, 0)));
+        assert!(!cal.is_auto_poll_allowed(
+            &settings,
+            &[Market::Hk],
+            bj_sec(2026, 12, 25, 10, 0, 0)
+        ));
+
+        // Custom 09:30~15:00
+        settings.poll_start_minute = 570;
+        settings.poll_end_minute = 900;
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 9, 15, 0)));
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 9, 30, 0)));
+        assert!(!cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 15, 30, 0)));
+
+        // Custom 00:00~24:00 covers end-of-day
+        settings.poll_start_minute = 0;
+        settings.poll_end_minute = 1440;
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 8, 23, 59, 59)));
+
+        // Disabled window allows anytime including weekends
+        settings.poll_window_enabled = false;
+        assert!(cal.is_auto_poll_allowed(&settings, &markets, bj_sec(2026, 12, 5, 22, 0, 0)));
+
+        assert_eq!(fmt_minute_of_day(540), "09:00");
+        assert_eq!(fmt_minute_of_day(960), "16:00");
+        assert_eq!(fmt_minute_of_day(1440), "24:00");
     }
 }

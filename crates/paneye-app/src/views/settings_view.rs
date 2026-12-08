@@ -3,7 +3,7 @@ use gpui_kit::{
     component::{Icon, IconName},
     div, prelude::*, px,
 };
-use paneye_core::{DisplayMode, SortMode, Source, ThemePreference, short_name};
+use paneye_core::{DisplayMode, SortMode, Source, ThemePreference, fmt_minute_of_day, short_name};
 
 use crate::{
     state::{AppModel, PanelRoute},
@@ -69,7 +69,7 @@ pub fn render_settings_view(
             false,
             palette,
             move |_, _, cx| {
-                cx.defer(|cx| AppModel::reset_menubar_position(cx));
+                cx.defer(AppModel::reset_menubar_position);
             },
         );
         content = content.child(
@@ -283,6 +283,200 @@ pub fn render_settings_view(
         })
         .collect();
     content = content.child(section("交易时段刷新间隔", poll_pills, palette));
+
+    // Configurable auto-polling window (defaults to workdays 09:00-16:00)
+    let m_poll_win = model_entity.clone();
+    let mut poll_window_section = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child("自动轮询时段"),
+                )
+                .child(pill_btn(
+                    "toggle-poll-window",
+                    if settings.poll_window_enabled {
+                        "已开启"
+                    } else {
+                        "不限制"
+                    },
+                    settings.poll_window_enabled,
+                    palette,
+                    move |_, _, cx| {
+                        let next = !settings.poll_window_enabled;
+                        m_poll_win.update(cx, |m, cx| m.set_poll_window_enabled(next, cx));
+                    },
+                )),
+        );
+
+    if settings.poll_window_enabled {
+        let start_min = settings.poll_start_minute.min(1425);
+        let end_min = settings.poll_end_minute.clamp(start_min + 15, 1440);
+
+        let m_day_wk = model_entity.clone();
+        let m_day_all = model_entity.clone();
+        let day_pills = vec![
+            pill_btn(
+                "poll-day-workdays",
+                "仅工作日",
+                settings.poll_weekdays_only,
+                palette,
+                move |_, _, cx| {
+                    m_day_wk.update(cx, |m, cx| m.set_poll_weekdays_only(true, cx));
+                },
+            ),
+            pill_btn(
+                "poll-day-everyday",
+                "每天",
+                !settings.poll_weekdays_only,
+                palette,
+                move |_, _, cx| {
+                    m_day_all.update(cx, |m, cx| m.set_poll_weekdays_only(false, cx));
+                },
+            ),
+        ];
+
+        let preset_pills: Vec<AnyElement> = [
+            ("09:00-16:00", 540_u16, 960_u16),
+            ("09:15-15:00", 555_u16, 900_u16),
+            ("09:00-16:30", 540_u16, 990_u16),
+        ]
+        .iter()
+        .map(|&(label, ps, pe)| {
+            let m_pre = model_entity.clone();
+            pill_btn(
+                format!("poll-preset-{ps}-{pe}"),
+                label,
+                start_min == ps && end_min == pe,
+                palette,
+                move |_, _, cx| {
+                    m_pre.update(cx, |m, cx| m.set_poll_window_minutes(ps, pe, cx));
+                },
+            )
+        })
+        .collect();
+
+        let m_s_dec = model_entity.clone();
+        let m_s_inc = model_entity.clone();
+        let m_e_dec = model_entity.clone();
+        let m_e_inc = model_entity.clone();
+
+        poll_window_section = poll_window_section.child(
+            div()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(palette.chart_bg)
+                .border_1()
+                .border_color(palette.divider)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(section("生效日期", day_pills, palette))
+                .child(section("快捷时段", preset_pills, palette))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child("自定义时段"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(pill_btn(
+                                    "poll-start-dec",
+                                    "-",
+                                    false,
+                                    palette,
+                                    move |_, _, cx| {
+                                        let next_s = start_min.saturating_sub(15);
+                                        m_s_dec.update(cx, |m, cx| {
+                                            m.set_poll_window_minutes(next_s, end_min, cx);
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .min_w(px(38.0))
+                                        .text_size(px(11.0))
+                                        .text_color(palette.text)
+                                        .flex()
+                                        .justify_center()
+                                        .child(SharedString::from(fmt_minute_of_day(start_min))),
+                                )
+                                .child(pill_btn(
+                                    "poll-start-inc",
+                                    "+",
+                                    false,
+                                    palette,
+                                    move |_, _, cx| {
+                                        let next_s =
+                                            (start_min + 15).min(end_min.saturating_sub(15));
+                                        m_s_inc.update(cx, |m, cx| {
+                                            m.set_poll_window_minutes(next_s, end_min, cx);
+                                        });
+                                    },
+                                ))
+                                .child(div().text_size(px(11.0)).text_color(palette.dim2).child("~"))
+                                .child(pill_btn(
+                                    "poll-end-dec",
+                                    "-",
+                                    false,
+                                    palette,
+                                    move |_, _, cx| {
+                                        let next_e = end_min.saturating_sub(15).max(start_min + 15);
+                                        m_e_dec.update(cx, |m, cx| {
+                                            m.set_poll_window_minutes(start_min, next_e, cx);
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .min_w(px(38.0))
+                                        .text_size(px(11.0))
+                                        .text_color(palette.text)
+                                        .flex()
+                                        .justify_center()
+                                        .child(SharedString::from(fmt_minute_of_day(end_min))),
+                                )
+                                .child(pill_btn(
+                                    "poll-end-inc",
+                                    "+",
+                                    false,
+                                    palette,
+                                    move |_, _, cx| {
+                                        let next_e = (end_min + 15).min(1440);
+                                        m_e_inc.update(cx, |m, cx| {
+                                            m.set_poll_window_minutes(start_min, next_e, cx);
+                                        });
+                                    },
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(palette.dim2)
+                        .child("默认工作日 09:00-16:00，非时段内停止自动请求防封禁，仍可手动刷新"),
+                ),
+        );
+    }
+    content = content.child(poll_window_section);
 
     // Sort mode
     let sort_pills: Vec<AnyElement> = [SortMode::Manual, SortMode::PctDesc]

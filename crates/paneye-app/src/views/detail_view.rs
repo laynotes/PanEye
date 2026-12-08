@@ -370,6 +370,7 @@ pub fn render_detail_view(
                                 m.add_stock(sym_toggle.clone(), name_toggle.clone(), market, cx);
                             }
                         });
+                        AppModel::sync_tray(cx);
                     },
                 ))
                 .child(toolbar_btn("detail-set", IconName::Settings, "设置", palette, false, move |_, _, cx| {

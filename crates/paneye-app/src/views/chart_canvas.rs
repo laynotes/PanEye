@@ -436,10 +436,8 @@ fn paint_minute(
                 }
             }
         }
-        if started {
-            if let Ok(path) = avg_path.build() {
-                window.paint_path(path, with_alpha(palette.ma5, 0.8));
-            }
+        if started && let Ok(path) = avg_path.build() {
+            window.paint_path(path, with_alpha(palette.ma5, 0.8));
         }
     }
 
@@ -530,10 +528,8 @@ fn paint_candles(
                 ma_path.line_to(p);
             }
         }
-        if started {
-            if let Ok(path) = ma_path.build() {
-                window.paint_path(path, color);
-            }
+        if started && let Ok(path) = ma_path.build() {
+            window.paint_path(path, color);
         }
     }
 
@@ -585,6 +581,9 @@ fn paint_candles(
 }
 
 fn short_candle_time(raw: &str) -> &str {
+    if !raw.is_ascii() {
+        return raw;
+    }
     if raw.len() >= 16 {
         // "2026-12-08 14:50" -> "12-08 14:50"
         &raw[5..16]

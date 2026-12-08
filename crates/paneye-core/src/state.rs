@@ -95,21 +95,21 @@ impl CoreState {
         let mut flashed = Vec::new();
         for quote in quotes {
             // Keep watchlist names updated from live feed when available.
-            if let Some(item) = self.watchlist.iter_mut().find(|w| w.symbol == quote.symbol) {
-                if !quote.name.is_empty() {
-                    item.name = quote.name.clone();
-                }
+            if let Some(item) = self.watchlist.iter_mut().find(|w| w.symbol == quote.symbol)
+                && !quote.name.is_empty()
+            {
+                item.name = quote.name.clone();
             }
 
-            if let Some(prev) = self.quotes.get(&quote.symbol) {
-                if (quote.price - prev.price).abs() > f64::EPSILON {
-                    let dir = if quote.price >= prev.price {
-                        FlashDirection::Up
-                    } else {
-                        FlashDirection::Down
-                    };
-                    flashed.push((quote.symbol.clone(), dir));
-                }
+            if let Some(prev) = self.quotes.get(&quote.symbol)
+                && (quote.price - prev.price).abs() > f64::EPSILON
+            {
+                let dir = if quote.price >= prev.price {
+                    FlashDirection::Up
+                } else {
+                    FlashDirection::Down
+                };
+                flashed.push((quote.symbol.clone(), dir));
             }
 
             let spark = self.sparklines.entry(quote.symbol.clone()).or_default();
@@ -136,10 +136,10 @@ impl CoreState {
             .step_by(step)
             .map(|p| p.price)
             .collect();
-        if let Some(last) = points.last() {
-            if sampled.last().copied() != Some(last.price) {
-                sampled.push(last.price);
-            }
+        if let Some(last) = points.last()
+            && sampled.last().copied() != Some(last.price)
+        {
+            sampled.push(last.price);
         }
         if sampled.len() > MAX_SPARKLINE_POINTS {
             let start = sampled.len() - MAX_SPARKLINE_POINTS;

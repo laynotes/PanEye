@@ -1,6 +1,6 @@
 use gpui_kit::App;
 use gpui_tray::Icon;
-use paneye_core::{CoreState, PriceDirection, format_menubar};
+use paneye_core::{MenubarSummary, PriceDirection};
 
 #[cfg(target_os = "macos")]
 use crate::macos::status_bar::MacStatusBar;
@@ -14,7 +14,8 @@ pub fn build_status_dot_icon(direction: PriceDirection) -> gpui_tray::Result<Ico
         let [r, g, b] = match direction {
             PriceDirection::Up => [240_u8, 69, 75],
             PriceDirection::Down => [34, 176, 125],
-            PriceDirection::Flat | PriceDirection::Offline => [142, 142, 147],
+            PriceDirection::Offline => [245, 166, 35],
+            PriceDirection::Flat => [142, 142, 147],
         };
 
         let mut rgba = vec![0_u8; (SIZE * SIZE * 4) as usize];
@@ -66,7 +67,8 @@ pub fn build_status_dot_icon(direction: PriceDirection) -> gpui_tray::Result<Ico
         let [r, g, b] = match direction {
             PriceDirection::Up => [240_u8, 69, 75],
             PriceDirection::Down => [34, 176, 125],
-            PriceDirection::Flat | PriceDirection::Offline => [142, 142, 147],
+            PriceDirection::Offline => [245, 166, 35],
+            PriceDirection::Flat => [142, 142, 147],
         };
 
         let mut rgba = vec![0_u8; (SIZE * SIZE * 4) as usize];
@@ -136,18 +138,10 @@ impl TrayController {
         }
     }
 
-    pub fn sync_from_state(
-        &mut self,
-        state: &CoreState,
-        rotate_idx: usize,
-        _fit_tier: u8,
-        _cx: &mut App,
-    ) {
-        let summary = format_menubar(state, rotate_idx);
-
+    pub fn sync_summary(&mut self, summary: &MenubarSummary, _cx: &mut App) {
         #[cfg(target_os = "macos")]
         {
-            self.inner.apply_summary(&summary);
+            self.inner.apply_summary(summary);
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -160,7 +154,7 @@ impl TrayController {
                     Some(summary.title.as_str())
                 };
                 if self.inner.set_title(arg, _cx).is_ok() {
-                    self.last_title = Some(summary.title);
+                    self.last_title = Some(summary.title.clone());
                 }
             }
             let tip = if summary.tooltip.starts_with("盘眼") {

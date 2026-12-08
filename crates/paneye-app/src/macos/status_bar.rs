@@ -6,13 +6,13 @@ use objc2::{
     runtime::AnyObject,
 };
 use objc2_app_kit::{
-    NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSForegroundColorAttributeName, NSImage, NSStatusBar, NSStatusBarButton, NSStatusItem,
-    NSVariableStatusItemLength, NSView,
+    NSAttributedStringNSStringDrawing, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName,
+    NSFontWeightMedium, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringKey, NSDictionary, NSMutableAttributedString,
-    NSObject, NSObjectProtocol, NSString, NSUserDefaults,
+    NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults,
 };
 use paneye_core::{ColoredSpan, MenubarSummary, PriceDirection};
 use tokio::sync::mpsc::UnboundedSender;
@@ -23,6 +23,8 @@ const AUTOSAVE_NAME: &str = "PanEyeStatus";
 const PREFERRED_POS_KEY: &str = "NSStatusItem Preferred Position PanEyeStatus";
 /// Small positive value places the status item near the right side among third-party tray items.
 const DEFAULT_RIGHT_POS: f64 = 60.0;
+/// Reference string matching the screenshot (`● 哈药股份 +10.06%`) used to lock status bar width.
+const FIXED_WIDTH_SAMPLE: &str = "哈药股份 +10.06%";
 
 struct TargetIvars {
     click_tx: UnboundedSender<()>,
@@ -61,6 +63,7 @@ pub struct MacStatusBar {
     last_tooltip: Option<String>,
     last_direction: Option<PriceDirection>,
     last_summary: Option<MenubarSummary>,
+    fixed_length: f64,
     closed: bool,
 }
 
@@ -76,6 +79,9 @@ impl MacStatusBar {
         let target = StatusItemTarget::new(mtm, click_tx);
         wire_button(&status_item, &target, mtm);
 
+        let fixed_length = measure_fixed_status_length(&status_item, mtm);
+        status_item.setLength(fixed_length);
+
         Ok(Self {
             mtm,
             status_bar,
@@ -86,6 +92,7 @@ impl MacStatusBar {
             last_tooltip: None,
             last_direction: None,
             last_summary: None,
+            fixed_length,
             closed: false,
         })
     }
@@ -100,15 +107,14 @@ impl MacStatusBar {
             return;
         };
 
-        if self.last_direction != Some(summary.direction) {
-            if let Ok(icon) = build_status_dot_icon(summary.direction) {
-                if let Ok(ns_img) = icon.to_ns_image() {
-                    self.dot_image = Some(ns_img);
-                    button.setImage(self.dot_image.as_deref());
-                    NSView::setNeedsDisplay(&button, true);
-                    self.last_direction = Some(summary.direction);
-                }
-            }
+        if self.last_direction != Some(summary.direction)
+            && let Ok(icon) = build_status_dot_icon(summary.direction)
+            && let Ok(ns_img) = icon.to_ns_image()
+        {
+            self.dot_image = Some(ns_img);
+            button.setImage(self.dot_image.as_deref());
+            NSView::setNeedsDisplay(&button, true);
+            self.last_direction = Some(summary.direction);
         }
 
         if self.last_tooltip.as_deref() != Some(&summary.tooltip) {
@@ -159,6 +165,7 @@ impl MacStatusBar {
 
         self.status_item = create_configured_status_item(&self.status_bar);
         wire_button(&self.status_item, &self.target, self.mtm);
+        self.status_item.setLength(self.fixed_length);
 
         self.last_spans = None;
         self.last_tooltip = None;
@@ -212,11 +219,35 @@ fn wire_button(
 ) {
     if let Some(button) = status_item.button(mtm) {
         button.setImageHugsTitle(true);
+        button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         unsafe {
             button.setTarget(Some(target.as_ref()));
             button.setAction(Some(objc2::sel!(onStatusItemClick:)));
         }
     }
+}
+
+fn measure_fixed_status_length(status_item: &NSStatusItem, mtm: MainThreadMarker) -> f64 {
+    let sample_spans = [ColoredSpan {
+        text: FIXED_WIDTH_SAMPLE.to_string(),
+        direction: PriceDirection::Flat,
+    }];
+    let sample_attr = build_attributed_title(&sample_spans);
+    let text_w = sample_attr.size().width;
+
+    if let Some(button) = status_item.button(mtm) {
+        if let Ok(icon) = build_status_dot_icon(PriceDirection::Flat)
+            && let Ok(ns_img) = icon.to_ns_image()
+        {
+            button.setImage(Some(&ns_img));
+        }
+        button.setImagePosition(NSCellImagePosition::ImageLeft);
+        button.setAttributedTitle(&sample_attr);
+        let fit_w = button.sizeThatFits(NSSize::new(500.0, 24.0)).width;
+        return (fit_w + 4.0).max(text_w + 26.0).ceil();
+    }
+
+    (text_w + 26.0).ceil()
 }
 
 fn build_attributed_title(spans: &[ColoredSpan]) -> Retained<NSAttributedString> {

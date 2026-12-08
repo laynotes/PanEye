@@ -287,6 +287,10 @@ pub struct AppSettings {
     pub floating_pill_compact: bool,
     pub floating_pill_opacity: u8,
     pub floating_pill_pos: Option<(i32, i32)>,
+    pub poll_window_enabled: bool,
+    pub poll_weekdays_only: bool,
+    pub poll_start_minute: u16,
+    pub poll_end_minute: u16,
 }
 
 impl Default for AppSettings {
@@ -306,6 +310,10 @@ impl Default for AppSettings {
             floating_pill_compact: false,
             floating_pill_opacity: 90,
             floating_pill_pos: None,
+            poll_window_enabled: true,
+            poll_weekdays_only: true,
+            poll_start_minute: 540,
+            poll_end_minute: 960,
         }
     }
 }
