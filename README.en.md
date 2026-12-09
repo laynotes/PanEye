@@ -16,7 +16,7 @@ A lightweight desktop watchlist and market monitor for **China A-shares and Hong
 
 - **Persistent At-a-Glance Entry (Native macOS & Windows Support)**
   - **macOS**: Runs as an `Accessory` app without occupying the Dock; uses a native AppKit `NSStatusItem` with a 20×20 `@2x` status dot (`#f0454b` up / `#22b07d` down / gray flat or offline), colored `NSAttributedString` text, right-anchored autosave position, `⌘`-drag reordering, and one-click right reset.
-  - **Windows**: Pairs a 32×32 system tray icon (left-click toggles the 304pt popover; right-click opens context menu for floating bar, reset, settings, quit) with an always-on-top **Desktop Floating Mini Bar** (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, hidden from taskbar & `Alt+Tab`, draggable, customizable compact style & opacity).
+  - **Windows**: Pairs a 32×32 PanEye app icon in the system tray (left-click toggles the 304pt popover, clicking outside dismisses it, hovering shows a quote summary, and right-click opens the existing menu) with an always-on-top **Desktop Floating Mini Bar** (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, hidden from taskbar & `Alt+Tab`, draggable, customizable compact style & opacity).
   - Supports **5 switchable display modes**: Leader (default), Single-Stock Lock, Rotate, Market Index, and Watchlist Average.
 - **304pt Popover Panel**
   - Opens near the cursor when clicking the menu bar item and dismisses automatically on focus loss or `Esc`.

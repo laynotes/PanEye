@@ -57,6 +57,9 @@ pub struct AppModel {
     pub rotate_index: usize,
     pub menubar_fit_tier: u8,
     pub panel_window: Option<AnyWindowHandle>,
+    /// While the native panel is opening, the last requested visibility.
+    #[cfg(target_os = "windows")]
+    pub pending_panel_open: Option<bool>,
     #[allow(dead_code)]
     pub floating_pill_window: Option<AnyWindowHandle>,
     #[allow(dead_code)]
@@ -99,6 +102,8 @@ impl AppModel {
             rotate_index: 0,
             menubar_fit_tier: 0,
             panel_window: None,
+            #[cfg(target_os = "windows")]
+            pending_panel_open: None,
             floating_pill_window: None,
             floating_pill_opening: false,
             v2_notice: None,

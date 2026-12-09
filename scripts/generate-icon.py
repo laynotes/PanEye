@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "assets" / "icon"
 OUT_PNG = ICON_DIR / "paneye-icon-1024.png"
+OUT_WINDOWS_TRAY = ICON_DIR / "paneye-icon-32.png"
 OUT_ICO = ICON_DIR / "PanEye.ico"
 OUT_ICNS = ICON_DIR / "PanEye.icns"
 
@@ -237,6 +238,7 @@ def main():
     ICON_DIR.mkdir(parents=True, exist_ok=True)
     master = render_master_icon()
     master.save(OUT_PNG, format="PNG")
+    master.resize((32, 32), Image.Resampling.LANCZOS).save(OUT_WINDOWS_TRAY)
     build_ico(master, OUT_ICO)
     if shutil.which("iconutil") is not None:
         build_icns(master, OUT_ICNS)

@@ -40,6 +40,8 @@ pub struct PanelView {
     hover_pos: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     has_been_active: bool,
+    #[cfg(target_os = "windows")]
+    tray_blur: Option<gpui_kit::Task<()>>,
     last_height: f32,
     _subscriptions: Vec<Subscription>,
 }
@@ -75,7 +77,46 @@ impl PanelView {
         subs.push(cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.has_been_active = true;
+                #[cfg(target_os = "windows")]
+                {
+                    this.tray_blur = None;
+                }
             } else if this.has_been_active {
+                #[cfg(target_os = "windows")]
+                if !crate::windows::tray::is_secondary_button_down()
+                    && let Some(bounds) = crate::windows::tray::tray_icon_bounds_under_cursor()
+                {
+                    // Explorer takes focus on press and delivers activation on release. The
+                    // GPUI blur observer can run after either, so a released button also qualifies.
+                    let initial_primary_down = crate::windows::tray::is_primary_button_down();
+                    let executor = _cx.background_executor().clone();
+                    this.tray_blur = Some(_cx.spawn_in(window, async move |_, cx| {
+                        use crate::windows::tray::{
+                            BlurStep, TrayBlurTracker, cursor_is_in_tray_bounds,
+                            is_primary_button_down, is_secondary_button_down,
+                        };
+                        use std::time::{Duration, Instant};
+
+                        let poll = Duration::from_millis(12);
+                        let mut tracker =
+                            TrayBlurTracker::new(initial_primary_down, Instant::now());
+                        while tracker.step(
+                            cursor_is_in_tray_bounds(&bounds),
+                            is_primary_button_down(),
+                            is_secondary_button_down(),
+                            Instant::now(),
+                        ) == BlurStep::KeepWaiting
+                        {
+                            executor.timer(poll).await;
+                        }
+                        let _ = cx.update(|window, _| {
+                            if !crate::windows::is_foreground_window(window) {
+                                window.remove_window();
+                            }
+                        });
+                    }));
+                    return;
+                }
                 window.remove_window();
             }
         }));
@@ -109,11 +150,23 @@ impl PanelView {
         ));
 
         let model_for_release = model.clone();
+        #[cfg(target_os = "windows")]
+        let panel_handle = window.window_handle();
         subs.push(cx.on_release(move |_this, cx| {
             model_for_release.update(cx, |m, _cx| {
+                #[cfg(target_os = "windows")]
+                if m.panel_window != Some(panel_handle) {
+                    return;
+                }
                 m.panel_window = None;
             });
         }));
+
+        #[cfg(target_os = "windows")]
+        let has_been_active =
+            window.is_window_active() || crate::windows::is_foreground_window(window);
+        #[cfg(not(target_os = "windows"))]
+        let has_been_active = false;
 
         Self {
             model,
@@ -121,7 +174,9 @@ impl PanelView {
             search_input,
             hover_pos: None,
             chart_bounds: Rc::new(Cell::new(None)),
-            has_been_active: false,
+            has_been_active,
+            #[cfg(target_os = "windows")]
+            tray_blur: None,
             last_height: init_h,
             _subscriptions: subs,
         }

@@ -11,7 +11,7 @@ use windows::Win32::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::ReleaseCapture,
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, PostMessageW, SC_MOVE,
+            GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, PostMessageW, SC_MOVE,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
             SetWindowLongPtrW, SetWindowPos, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -25,6 +25,10 @@ fn hwnd_from_window(window: &Window) -> Option<HWND> {
         RawWindowHandle::Win32(win32) => Some(HWND(win32.hwnd.get() as *mut std::ffi::c_void)),
         _ => None,
     }
+}
+
+pub(crate) fn is_foreground_window(window: &Window) -> bool {
+    hwnd_from_window(window).is_some_and(|hwnd| unsafe { GetForegroundWindow() } == hwnd)
 }
 
 pub fn configure_floating_bar_window(window: &Window) {

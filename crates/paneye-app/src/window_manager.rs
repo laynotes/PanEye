@@ -16,6 +16,54 @@ use crate::{
     },
 };
 
+#[cfg(target_os = "windows")]
+fn toggle_pending_open_state(pending: &mut Option<bool>) -> bool {
+    let Some(visible) = pending.as_mut() else {
+        return false;
+    };
+    *visible = !*visible;
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_pending_open_state(pending: &mut Option<bool>) -> bool {
+    let Some(visible) = pending.as_mut() else {
+        return false;
+    };
+    *visible = true;
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn finish_pending_open_state<T: Copy>(
+    pending: &mut Option<bool>,
+    panel_window: &mut Option<T>,
+    created: Option<T>,
+) -> Option<T> {
+    if pending.take() == Some(true) {
+        *panel_window = created;
+        None
+    } else {
+        created
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn toggle_pending_panel_open(
+    model_entity: &gpui_kit::Entity<crate::state::AppModel>,
+    cx: &mut App,
+) -> bool {
+    model_entity.update(cx, |m, _| toggle_pending_open_state(&mut m.pending_panel_open))
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_pending_panel_stays_open(
+    model_entity: &gpui_kit::Entity<crate::state::AppModel>,
+    cx: &mut App,
+) -> bool {
+    model_entity.update(cx, |m, _| ensure_pending_open_state(&mut m.pending_panel_open))
+}
+
 #[allow(dead_code)]
 pub fn toggle_panel(cx: &mut App) {
     toggle_panel_with_source(false, cx);
@@ -31,6 +79,11 @@ pub fn toggle_panel_from_anchor(
         let m = model_entity.read(cx);
         (model_entity.clone(), m.panel_window, target_panel_height(m))
     };
+
+    #[cfg(target_os = "windows")]
+    if toggle_pending_panel_open(&model_entity, cx) {
+        return;
+    }
 
     if let Some(handle) = existing_win {
         let still_alive = cx.windows().contains(&handle);
@@ -61,6 +114,11 @@ pub fn open_panel_from_tray(cx: &mut App) {
         (model_entity, existing_win)
     };
 
+    #[cfg(target_os = "windows")]
+    if ensure_pending_panel_stays_open(&model_entity, cx) {
+        return;
+    }
+
     if let Some(handle) = existing_win {
         if cx.windows().contains(&handle) {
             let _ = handle.update(cx, |_, window, _| {
@@ -87,6 +145,11 @@ fn toggle_panel_with_source(from_tray: bool, cx: &mut App) {
         let m = model_entity.read(cx);
         (model_entity.clone(), m.panel_window, target_panel_height(m))
     };
+
+    #[cfg(target_os = "windows")]
+    if toggle_pending_panel_open(&model_entity, cx) {
+        return;
+    }
 
     if let Some(handle) = existing_win {
         let still_alive = cx.windows().contains(&handle);
@@ -132,6 +195,11 @@ pub fn open_panel_top_right(cx: &mut App) {
         (model_entity.clone(), m.panel_window, target_panel_height(m))
     };
 
+    #[cfg(target_os = "windows")]
+    if ensure_pending_panel_stays_open(&model_entity, cx) {
+        return;
+    }
+
     if let Some(handle) = existing_win {
         if cx.windows().contains(&handle) {
             cx.activate(true);
@@ -153,6 +221,11 @@ fn open_panel_at(
     display_id: Option<gpui_kit::DisplayId>,
     cx: &mut App,
 ) {
+    #[cfg(target_os = "windows")]
+    if model_entity.update(cx, |m, _| m.pending_panel_open.replace(true).is_some()) {
+        return;
+    }
+
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         display_id,
@@ -177,6 +250,25 @@ fn open_panel_at(
     cx.activate(true);
     model_entity.update(cx, |m, cx| m.refresh_now(cx));
 
+    #[cfg(target_os = "windows")]
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let alive_win = result
+                .ok()
+                .map(|(handle, _)| handle)
+                .filter(|w| cx.windows().contains(w));
+            let win_to_close = model_entity.update(cx, |m, _| {
+                finish_pending_open_state(&mut m.pending_panel_open, &mut m.panel_window, alive_win)
+            });
+            if let Some(win) = win_to_close {
+                let _ = win.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+    })
+    .detach();
+
+    #[cfg(not(target_os = "windows"))]
     cx.spawn(async move |cx| {
         if let Ok((win_handle, _view)) = task.await {
             cx.update(|cx| {
@@ -320,4 +412,72 @@ pub fn reset_floating_pill_position(cx: &mut App) {
     });
 
     sync_floating_pill(cx);
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::{
+        ensure_pending_open_state, finish_pending_open_state, toggle_pending_open_state,
+    };
+
+    #[test]
+    fn rapid_double_toggle_while_opening_closes_completed_window() {
+        let mut pending = Some(true);
+        let mut panel_window = None;
+
+        assert!(toggle_pending_open_state(&mut pending));
+        assert_eq!(pending, Some(false));
+
+        let to_close = finish_pending_open_state(&mut pending, &mut panel_window, Some(42_u32));
+        assert_eq!(to_close, Some(42));
+        assert_eq!(pending, None);
+        assert_eq!(panel_window, None);
+    }
+
+    #[test]
+    fn triple_toggle_while_opening_keeps_completed_window_open() {
+        let mut pending = Some(true);
+        let mut panel_window = None;
+
+        assert!(toggle_pending_open_state(&mut pending));
+        assert!(toggle_pending_open_state(&mut pending));
+        assert_eq!(pending, Some(true));
+
+        let to_close = finish_pending_open_state(&mut pending, &mut panel_window, Some(77_u32));
+        assert_eq!(to_close, None);
+        assert_eq!(pending, None);
+        assert_eq!(panel_window, Some(77));
+    }
+
+    #[test]
+    fn explicit_open_while_pending_always_keeps_window_open() {
+        let mut pending_open = Some(true);
+        assert!(ensure_pending_open_state(&mut pending_open));
+        assert_eq!(pending_open, Some(true));
+
+        let mut pending_close = Some(false);
+        assert!(ensure_pending_open_state(&mut pending_close));
+        assert_eq!(pending_close, Some(true));
+
+        let mut panel_window = None;
+        let to_close =
+            finish_pending_open_state(&mut pending_close, &mut panel_window, Some(99_u32));
+        assert_eq!(to_close, None);
+        assert_eq!(pending_close, None);
+        assert_eq!(panel_window, Some(99));
+
+        let mut idle = None;
+        assert!(!ensure_pending_open_state(&mut idle));
+    }
+
+    #[test]
+    fn dead_window_at_completion_clears_pending_without_storing_handle() {
+        let mut pending = Some(true);
+        let mut panel_window: Option<u32> = None;
+
+        let to_close = finish_pending_open_state(&mut pending, &mut panel_window, None);
+        assert_eq!(to_close, None);
+        assert_eq!(pending, None);
+        assert_eq!(panel_window, None);
+    }
 }
