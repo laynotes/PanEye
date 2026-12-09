@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, WindowBackgroundAppearance, WindowDecorations, WindowKind, WindowOptions, px,
-    size,
+    App, AppContext, WindowBackgroundAppearance, WindowDecorations, WindowKind, WindowOptions,
+    component::TitleBar, px, size,
 };
 use paneye_core::format_floating_pill;
 
@@ -10,7 +10,7 @@ use crate::{
     platform,
     state::{AppModelGlobal, TrayGlobal},
     views::{
-        FloatingPillView, PanelView,
+        FloatingPillView, MainWindowView, PanelView,
         floating_pill::{PILL_HEIGHT, target_pill_width},
         panel::{PANEL_WIDTH, target_panel_height},
     },
@@ -248,7 +248,11 @@ fn open_panel_at(
     });
 
     cx.activate(true);
-    model_entity.update(cx, |m, cx| m.refresh_now(cx));
+    model_entity.update(cx, |m, cx| {
+        if m.is_auto_poll_allowed(chrono::Utc::now()) {
+            m.refresh_now(cx);
+        }
+    });
 
     #[cfg(target_os = "windows")]
     cx.spawn(async move |cx| {
@@ -278,6 +282,116 @@ fn open_panel_at(
                 });
             });
         }
+    })
+    .detach();
+}
+
+pub fn open_main_window(cx: &mut App) {
+    let (model_entity, existing_win, opening, panel_win) = {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        let m = model_entity.read(cx);
+        (
+            model_entity.clone(),
+            m.main_window,
+            m.main_window_opening,
+            m.panel_window,
+        )
+    };
+
+    #[cfg(target_os = "windows")]
+    model_entity.update(cx, |m, _| {
+        if let Some(visible) = m.pending_panel_open.as_mut() {
+            *visible = false;
+        }
+    });
+
+    if let Some(handle) = panel_win
+        && cx.windows().contains(&handle)
+    {
+        let _ = handle.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+        model_entity.update(cx, |m, _| {
+            m.panel_window = None;
+        });
+    }
+
+    if let Some(handle) = existing_win {
+        if cx.windows().contains(&handle) {
+            let _ = handle.update(cx, |_, window, _| {
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        model_entity.update(cx, |m, _| {
+            m.main_window = None;
+        });
+    }
+
+    if opening {
+        return;
+    }
+
+    model_entity.update(cx, |m, cx| {
+        m.main_window_opening = true;
+        if m.main_active_symbol.is_none() {
+            m.main_active_symbol = m.core.watchlist.first().map(|w| w.symbol.clone());
+        }
+        if let Some(sym) = m.main_active_symbol.clone() {
+            if !m.open_tabs.contains(&sym) {
+                m.open_tabs.push(sym.clone());
+            }
+            let period = m.main_chart_period;
+            m.load_chart_for(sym.clone(), period, false, cx);
+            m.load_trades_for(sym, false, cx);
+        }
+        if m.is_auto_poll_allowed(chrono::Utc::now()) {
+            m.refresh_now(cx);
+        }
+    });
+
+    let (window_bounds, display_id) = platform::main_window_bounds(cx);
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(px(960.0), px(620.0))),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: true,
+        is_minimizable: true,
+        window_background: WindowBackgroundAppearance::Opaque,
+        ..TitleBar::window_options()
+    };
+
+    let model_for_win = model_entity.clone();
+    let task = gpui_kit::open_window(options, cx, move |window, wcx| {
+        wcx.new(|vcx| MainWindowView::new(model_for_win, window, vcx))
+    });
+
+    cx.activate(true);
+
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        cx.update(|cx| {
+            let entity = cx.global::<AppModelGlobal>().model.clone();
+            match res {
+                Ok((win_handle, _view)) => {
+                    entity.update(cx, |m, _| {
+                        m.main_window_opening = false;
+                        m.main_window = Some(win_handle);
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to open main desktop window");
+                    entity.update(cx, |m, _| {
+                        m.main_window_opening = false;
+                    });
+                }
+            }
+        });
     })
     .detach();
 }
@@ -398,12 +512,12 @@ pub fn reset_floating_pill_position(cx: &mut App) {
         (model_entity, existing_win)
     };
 
-    if let Some(handle) = existing_win {
-        if cx.windows().contains(&handle) {
-            let _ = handle.update(cx, |_, window, _| {
-                window.remove_window();
-            });
-        }
+    if let Some(handle) = existing_win
+        && cx.windows().contains(&handle)
+    {
+        let _ = handle.update(cx, |_, window, _| {
+            window.remove_window();
+        });
     }
 
     model_entity.update(cx, |m, cx| {

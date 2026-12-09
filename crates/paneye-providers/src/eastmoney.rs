@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use paneye_core::{
     Candle, ChartProvider, KlinePeriod, Market, MinutePoint, ProviderError, Quote, QuoteProvider,
-    SearchProvider, SearchResult, Source, TradingState, infer_market, normalize_symbol,
-    to_eastmoney_secid,
+    SearchProvider, SearchResult, Source, TickTrade, TradeSide, TradingState, infer_market,
+    normalize_symbol, to_eastmoney_secid,
 };
 use reqwest::Client;
 use serde_json::Value;
@@ -48,6 +48,33 @@ impl EastmoneyProvider {
         }
         Err(last_err)
     }
+
+    pub async fn fetch_trades(
+        &self,
+        symbol: &str,
+        count: usize,
+    ) -> Result<Vec<TickTrade>, ProviderError> {
+        let canonical = normalize_symbol(symbol)
+            .ok_or_else(|| ProviderError::Unsupported(symbol.to_string()))?;
+        let secid = to_eastmoney_secid(&canonical)
+            .ok_or_else(|| ProviderError::Unsupported(symbol.to_string()))?;
+        let pos = format!("-{}", count.max(1));
+
+        let body = self
+            .get_text_with_hosts(
+                QUOTE_HOSTS,
+                "/api/qt/stock/details/get",
+                &[
+                    ("secid", secid.as_str()),
+                    ("pos", pos.as_str()),
+                    ("fields1", "f1,f2,f3,f4"),
+                    ("fields2", "f51,f52,f53,f54,f55"),
+                ],
+            )
+            .await?;
+
+        parse_eastmoney_details_json(&body, count)
+    }
 }
 
 #[async_trait]
@@ -73,7 +100,7 @@ impl QuoteProvider for EastmoneyProvider {
                 &[
                     ("secids", secids_param.as_str()),
                     ("fltt", "2"),
-                    ("fields", "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18,f124,f152"),
+                    ("fields", "f2,f3,f4,f5,f6,f9,f12,f13,f14,f15,f16,f17,f18,f124,f152"),
                 ],
             )
             .await?;
@@ -197,12 +224,11 @@ fn scale_if_needed(val: Option<&Value>, decimals: Option<i64>) -> f64 {
     if let Some(f) = v.as_f64() {
         // When `fltt=2` is honored, Eastmoney returns direct floating point numbers.
         // If integer scaling is returned (f152/f59 set and value looks unscaled integer), scale down.
-        if v.is_i64() {
-            if let Some(dec) = decimals {
-                if (1..=4).contains(&dec) {
-                    return f / 10_f64.powi(dec as i32);
-                }
-            }
+        if v.is_i64()
+            && let Some(dec) = decimals
+            && (1..=4).contains(&dec)
+        {
+            return f / 10_f64.powi(dec as i32);
         }
         return f;
     }
@@ -243,6 +269,10 @@ pub fn parse_eastmoney_batch_json(body: &str) -> Result<Vec<Quote>, ProviderErro
         let low = scale_if_needed(item.get("f16"), decimals);
         let open = scale_if_needed(item.get("f17"), decimals);
         let ts = item.get("f124").and_then(|v| v.as_i64()).unwrap_or(0);
+        let pe_ratio = item
+            .get("f9")
+            .and_then(|v| v.as_f64())
+            .filter(|&v| v > 0.0 && market != Market::Index);
 
         out.push(Quote {
             symbol,
@@ -256,6 +286,7 @@ pub fn parse_eastmoney_batch_json(body: &str) -> Result<Vec<Quote>, ProviderErro
             volume,
             amount,
             turnover_pct: None,
+            pe_ratio,
             bid: [None; 5],
             ask: [None; 5],
             ts,
@@ -320,6 +351,7 @@ pub fn parse_eastmoney_single_json(body: &str) -> Result<Quote, ProviderError> {
         volume,
         amount,
         turnover_pct,
+        pe_ratio: None,
         bid: [None; 5],
         ask: [None; 5],
         ts,
@@ -455,4 +487,51 @@ pub fn parse_eastmoney_search_json(body: &str) -> Result<Vec<SearchResult>, Prov
         });
     }
     Ok(out)
+}
+
+pub fn parse_eastmoney_details_json(
+    body: &str,
+    count: usize,
+) -> Result<Vec<TickTrade>, ProviderError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|e| ProviderError::Parse(e.to_string()))?;
+    let details = root
+        .get("data")
+        .and_then(|d| d.get("details"))
+        .and_then(|v| v.as_array())
+        .ok_or(ProviderError::EmptyResponse)?;
+
+    let mut trades = Vec::with_capacity(details.len());
+    for row in details {
+        let Some(s) = row.as_str() else {
+            continue;
+        };
+        let cols: Vec<&str> = s.split(',').collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let time = cols[0].trim().to_string();
+        let price = cols[1].trim().parse::<f64>().unwrap_or(0.0);
+        let volume = cols[2].trim().parse::<f64>().unwrap_or(0.0);
+        let side = match cols[4].trim() {
+            "2" => TradeSide::Buy,
+            "1" => TradeSide::Sell,
+            _ => TradeSide::Neutral,
+        };
+        if price <= 0.0 || time.is_empty() {
+            continue;
+        }
+        trades.push(TickTrade {
+            time,
+            price,
+            volume,
+            side,
+        });
+    }
+    if trades.is_empty() {
+        return Err(ProviderError::EmptyResponse);
+    }
+    trades.reverse();
+    trades.truncate(count.max(1));
+    Ok(trades)
 }

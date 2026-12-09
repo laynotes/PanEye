@@ -15,6 +15,7 @@ mod window_manager;
 mod windows;
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     fs::{self, OpenOptions},
     io::Write,
@@ -26,19 +27,56 @@ use std::{
 use chrono::Utc;
 #[cfg(target_os = "macos")]
 use gpui_kit::ActivationPolicy;
-use gpui_kit::{App, AppContext, QuitMode};
+use gpui_kit::{App, AppContext, AssetSource, QuitMode, Result as GpuiResult, SharedString};
 use paneye_core::{
     AppSettings, CoreState, DisplayMode, KlinePeriod, TradingCalendar, display_code, fmt_pct,
     fmt_price, format_menubar,
 };
 use paneye_providers::ProviderSuite;
-use paneye_store::{AppPaths, default_watchlist, load_settings, load_watchlist};
+use paneye_store::{
+    AppPaths, default_watchlist, load_quote_cache, load_settings, load_watchlist,
+};
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "macos")]
+use crate::{macos::status_bar::MacStatusEvent, state::PanelRoute};
 use crate::{
     state::{AppModel, AppModelGlobal, TrayGlobal},
     tray_controller::TrayController,
 };
+
+const PANEYE_ICON_ASSET_PATH: &str = "brand/paneye-icon.png";
+static PANEYE_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/paneye-icon-1024.png");
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Crosshair, GripVertical, ArrowUpDown, ArrowUp, ArrowDown]
+);
+
+struct PanEyeAssets;
+
+impl AssetSource for PanEyeAssets {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        if path == PANEYE_ICON_ASSET_PATH {
+            return Ok(Some(Cow::Borrowed(PANEYE_ICON_PNG)));
+        }
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        if PANEYE_ICON_ASSET_PATH.starts_with(path) {
+            paths.push(PANEYE_ICON_ASSET_PATH.into());
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
 
 fn install_panic_hook(paths: &AppPaths) {
     let logs_dir = paths.logs_dir.clone();
@@ -111,17 +149,26 @@ fn run_check_quotes() -> anyhow::Result<()> {
 fn spawn_quote_poller(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
-            let (model_entity, symbols, poll_secs, runtime, engine) = cx.update(|cx| {
+            let (model_entity, allowed, symbols, poll_secs, runtime, engine) = cx.update(|cx| {
                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
                 let m = model_entity.read(cx);
+                let allowed = m.is_auto_poll_allowed(Utc::now());
                 (
                     model_entity.clone(),
+                    allowed,
                     m.core.symbols(),
                     m.core.settings.poll_interval_secs,
                     m.runtime.clone(),
                     m.engine.clone(),
                 )
             });
+
+            if !allowed {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                continue;
+            }
 
             let mut sleep_secs = poll_secs.max(2);
             if !symbols.is_empty() {
@@ -135,41 +182,37 @@ fn spawn_quote_poller(cx: &mut App) {
                 });
 
                 if let Ok((res, active_source, backoff)) = rx.await {
-                    let (had_flashes, recommended_secs) = cx.update(|cx| {
-                        let flashed = model_entity.update(cx, |m, cx| {
-                            m.core.active_source = active_source;
-                            let mut had_flashes = false;
-                            match res {
-                                Ok(quotes) => {
-                                    let now_inst = std::time::Instant::now();
-                                    let f = m.core.apply_quotes(quotes);
-                                    for (sym, dir) in f {
-                                        m.flash_map.insert(sym, (dir, now_inst));
-                                        had_flashes = true;
-                                    }
-                                    m.core.last_updated_ts = Some(Utc::now().timestamp());
-                                    m.core.last_error = None;
-                                    m.core.offline = false;
-                                }
-                                Err(err) => {
-                                    m.core.last_error = Some(err.to_string());
-                                    m.core.offline = true;
-                                }
-                            }
+                    let (had_flashes, active_main_sym, recommended_secs) = cx.update(|cx| {
+                        let res = model_entity.update(cx, |m, cx| {
+                            let had_flashes =
+                                m.apply_quote_fetch_result(res, active_source, false);
+                            let main_sym = if m.main_window.is_some() {
+                                m.main_active_symbol.clone()
+                            } else {
+                                None
+                            };
                             let markets: Vec<_> =
                                 m.core.watchlist.iter().map(|w| w.market).collect();
-                            let cal = TradingCalendar::new();
+                            let cal = TradingCalendar::shared();
                             let overall = cal.overall_state(&markets, Utc::now());
                             let rec = cal.recommended_poll_secs(
                                 m.core.settings.poll_interval_secs,
                                 overall,
                             );
                             cx.notify();
-                            (had_flashes, if backoff > 0 { backoff } else { rec })
+                            (had_flashes, main_sym, if backoff > 0 { backoff } else { rec })
                         });
                         AppModel::sync_tray(cx);
-                        flashed
+                        res
                     });
+
+                    if let Some(sym) = active_main_sym {
+                        cx.update(|cx| {
+                            model_entity.update(cx, |m, cx| {
+                                m.load_trades_for(sym, false, cx);
+                            });
+                        });
+                    }
 
                     sleep_secs = recommended_secs;
 
@@ -211,7 +254,7 @@ fn spawn_menubar_monitor(cx: &mut App) {
                 let need_sync = model_entity.update(cx, |m, cx| {
                     if m.core.settings.display_mode.normalize_for_menubar() == DisplayMode::Rotate {
                         let interval = m.core.settings.rotate_interval_secs.max(2);
-                        if ticks % interval == 0 {
+                        if ticks.is_multiple_of(interval) {
                             m.rotate_index = m.rotate_index.wrapping_add(1);
                             cx.notify();
                             return true;
@@ -258,6 +301,7 @@ fn main() {
         AppSettings::default()
     });
     settings.display_mode = settings.display_mode.normalize_for_menubar();
+    let cached_quotes = load_quote_cache(&paths);
     #[cfg(target_os = "windows")]
     if !settings_existed {
         settings.floating_pill_enabled = true;
@@ -273,12 +317,22 @@ fn main() {
     let providers = Arc::new(ProviderSuite::new());
 
     let app = gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(PanEyeAssets)
         .with_quit_mode(QuitMode::Explicit);
 
     app.on_reopen(|cx| {
         if cx.has_global::<AppModelGlobal>() {
-            window_manager::open_panel_top_right(cx);
+            let has_main = cx
+                .global::<AppModelGlobal>()
+                .model
+                .read(cx)
+                .main_window
+                .is_some_and(|h| cx.windows().contains(&h));
+            if has_main {
+                window_manager::open_main_window(cx);
+            } else {
+                window_manager::open_panel_top_right(cx);
+            }
         }
     });
 
@@ -291,6 +345,7 @@ fn main() {
                 AppModel::new(
                     watchlist,
                     settings,
+                    cached_quotes,
                     paths,
                     rt_handle,
                     providers,
@@ -300,16 +355,49 @@ fn main() {
 
             #[cfg(target_os = "macos")]
             let controller = {
-                let (click_tx, mut click_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                 cx.spawn(async move |cx| {
-                    while click_rx.recv().await.is_some() {
-                        cx.update(|cx| {
-                            window_manager::toggle_panel_from_tray(cx);
+                    while let Some(event) = event_rx.recv().await {
+                        cx.update(|cx| match event {
+                            MacStatusEvent::TogglePanel => {
+                                window_manager::toggle_panel_from_tray(cx);
+                            }
+                            MacStatusEvent::OpenMainWindow => {
+                                window_manager::open_main_window(cx);
+                            }
+                            MacStatusEvent::RefreshQuotes => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.refresh_now(cx);
+                                    if m.main_window.is_some()
+                                        && let Some(sym) = m.main_active_symbol.clone()
+                                    {
+                                        let period = m.main_chart_period;
+                                        m.load_chart_for(sym.clone(), period, true, cx);
+                                        m.load_trades_for(sym, true, cx);
+                                    }
+                                });
+                            }
+                            MacStatusEvent::OpenSettings => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.v2_notice = None;
+                                    m.route = PanelRoute::Settings;
+                                    cx.notify();
+                                });
+                                window_manager::open_panel_from_tray(cx);
+                            }
+                            MacStatusEvent::ResetPositionRight => {
+                                AppModel::reset_menubar_position(cx);
+                            }
+                            MacStatusEvent::QuitApp => {
+                                AppModel::quit_app(cx);
+                            }
                         });
                     }
                 })
                 .detach();
-                TrayController::new_macos(click_tx).expect("macOS native status item builds")
+                TrayController::new_macos(event_tx).expect("macOS native status item builds")
             };
 
             #[cfg(target_os = "windows")]

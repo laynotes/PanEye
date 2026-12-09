@@ -1,14 +1,14 @@
 use encoding_rs::{GB18030, GBK};
-use paneye_core::{KlinePeriod, Market, Source};
+use paneye_core::{KlinePeriod, Market, Source, TradeSide};
 use paneye_providers::{
     eastmoney::{
-        parse_eastmoney_batch_json, parse_eastmoney_kline_json, parse_eastmoney_search_json,
-        parse_eastmoney_single_json, parse_eastmoney_trends_json,
+        parse_eastmoney_batch_json, parse_eastmoney_details_json, parse_eastmoney_kline_json,
+        parse_eastmoney_search_json, parse_eastmoney_single_json, parse_eastmoney_trends_json,
     },
     sina::parse_sina_quotes,
     tencent::{
-        aggregate_minute_to_5min, parse_tencent_kline_json, parse_tencent_minute_json,
-        parse_tencent_quotes, parse_tencent_smartbox,
+        aggregate_minute_to_5min, parse_tencent_detail_trades, parse_tencent_kline_json,
+        parse_tencent_minute_json, parse_tencent_quotes, parse_tencent_smartbox,
     },
 };
 
@@ -29,6 +29,7 @@ fn parses_tencent_quotes_fixture_with_gbk_roundtrip() {
     assert_eq!(maotai.volume, 40335.0);
     assert_eq!(maotai.amount, 6_113_999_599.0);
     assert_eq!(maotai.turnover_pct, Some(0.32));
+    assert_eq!(maotai.pe_ratio, Some(22.85));
     assert_eq!(maotai.bid[0], Some((1502.00, 120.0)));
     assert_eq!(maotai.ask[0], Some((1502.01, 1.0)));
     assert!(maotai.ts > 0);
@@ -39,6 +40,7 @@ fn parses_tencent_quotes_fixture_with_gbk_roundtrip() {
     assert_eq!(tencent.price, 349.8);
     assert_eq!(tencent.amount, 6_564_869_316.08);
     assert_eq!(tencent.turnover_pct, None);
+    assert_eq!(tencent.pe_ratio, Some(12.77));
 
     let hsi = quotes.iter().find(|q| q.symbol == "hkHSI").unwrap();
     assert_eq!(hsi.market, Market::Index);
@@ -140,4 +142,31 @@ fn parses_eastmoney_json_payloads() {
     let candles = parse_eastmoney_kline_json(kline_json).unwrap();
     assert_eq!(candles.len(), 1);
     assert_eq!(candles[0].close, 1502.0);
+}
+
+#[test]
+fn parses_eastmoney_and_tencent_tick_trades() {
+    let em_json = r#"{"data":{"code":"600519","market":1,"decimal":2,"prePrice":1502.0,"details":["09:51:01,1512.60,15,12,1","09:51:04,1513.00,32,27,2","09:51:07,1513.66,5,2,4"]}}"#;
+    let em_trades = parse_eastmoney_details_json(em_json, 10).unwrap();
+    assert_eq!(em_trades.len(), 3);
+    assert_eq!(em_trades[0].time, "09:51:07");
+    assert_eq!(em_trades[0].price, 1513.66);
+    assert_eq!(em_trades[0].volume, 5.0);
+    assert_eq!(em_trades[0].side, TradeSide::Neutral);
+    assert_eq!(em_trades[1].side, TradeSide::Buy);
+    assert_eq!(em_trades[2].side, TradeSide::Sell);
+
+    let em_hk = r#"{"data":{"code":"00700","market":116,"decimal":3,"prePrice":349.4,"details":["09:51:39,349.600,500,0,2","09:51:40,349.400,100,0,1"]}}"#;
+    let hk_trades = parse_eastmoney_details_json(em_hk, 1).unwrap();
+    assert_eq!(hk_trades.len(), 1);
+    assert_eq!(hk_trades[0].time, "09:51:40");
+    assert_eq!(hk_trades[0].side, TradeSide::Sell);
+
+    let tx_raw = r#"v_detail_data_sh600519=[0,"0/09:25:01/1510.00/-1.96/479/72329000/S|1/09:30:02/1509.98/-0.02/114/17179424/M|2/09:30:10/1511.20/1.22/38/5721682/B"];"#;
+    let tx_trades = parse_tencent_detail_trades(tx_raw, 10).unwrap();
+    assert_eq!(tx_trades.len(), 3);
+    assert_eq!(tx_trades[0].time, "09:30:10");
+    assert_eq!(tx_trades[0].side, TradeSide::Buy);
+    assert_eq!(tx_trades[1].side, TradeSide::Neutral);
+    assert_eq!(tx_trades[2].side, TradeSide::Sell);
 }

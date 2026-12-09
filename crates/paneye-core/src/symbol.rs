@@ -115,6 +115,30 @@ pub fn display_code(symbol: &str) -> String {
     symbol.to_ascii_uppercase()
 }
 
+/// Chinese market board label (e.g., `沪市主板`, `创业板`, `科创板`, `港股主板`).
+pub fn board_label_zh(symbol: &str, market: Market) -> &'static str {
+    if market == Market::Index {
+        return "大盘指数";
+    }
+    if market == Market::Hk {
+        return "港股主板";
+    }
+    let lower = symbol.to_ascii_lowercase();
+    if lower.starts_with("sh688") {
+        "科创板"
+    } else if lower.starts_with("sz300") || lower.starts_with("sz301") {
+        "创业板"
+    } else if lower.starts_with("bj") {
+        "北交所"
+    } else if lower.starts_with("sh") {
+        "沪市主板"
+    } else if lower.starts_with("sz") {
+        "深市主板"
+    } else {
+        "A股"
+    }
+}
+
 /// Convert canonical symbol to Tencent quote code (`r_` prefix for real-time HK).
 pub fn to_tencent_quote_code(symbol: &str) -> String {
     if symbol.starts_with("hk") {
@@ -191,5 +215,13 @@ mod tests {
         assert_eq!(to_eastmoney_secid("sz300750").as_deref(), Some("0.300750"));
         assert_eq!(to_eastmoney_secid("hk00700").as_deref(), Some("116.00700"));
         assert_eq!(to_eastmoney_secid("hkHSI").as_deref(), Some("100.HSI"));
+
+        assert_eq!(board_label_zh("sh600519", Market::A), "沪市主板");
+        assert_eq!(board_label_zh("sh688981", Market::A), "科创板");
+        assert_eq!(board_label_zh("sz300750", Market::A), "创业板");
+        assert_eq!(board_label_zh("sz002594", Market::A), "深市主板");
+        assert_eq!(board_label_zh("bj920002", Market::A), "北交所");
+        assert_eq!(board_label_zh("hk00700", Market::Hk), "港股主板");
+        assert_eq!(board_label_zh("sh000001", Market::Index), "大盘指数");
     }
 }

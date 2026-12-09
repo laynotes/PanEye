@@ -152,16 +152,16 @@ impl QuoteEngine {
             entry.record_failure(err_msg);
             entry.consecutive_failures
         };
-        if failures >= FAILOVER_THRESHOLD {
-            if let Some(next) = self.alternate_source(source) {
-                tracing::warn!(
-                    from = ?source,
-                    to = ?next,
-                    failures,
-                    "switching active quote source after consecutive failures"
-                );
-                self.active_source = next;
-            }
+        if failures >= FAILOVER_THRESHOLD
+            && let Some(next) = self.alternate_source(source)
+        {
+            tracing::warn!(
+                from = ?source,
+                to = ?next,
+                failures,
+                "switching active quote source after consecutive failures"
+            );
+            self.active_source = next;
         }
     }
 
@@ -214,20 +214,19 @@ impl QuoteEngine {
             q.state = self.calendar.market_state(q.market, now_utc);
         }
 
-        if let Some(cross) = &self.cross_check {
-            if cross.source() != self.active_source {
-                if let Ok(ref_quotes) = cross.fetch_quotes(symbols).await {
-                    let ref_map: HashMap<String, f64> = ref_quotes
-                        .into_iter()
-                        .map(|q| (q.symbol, q.price))
-                        .collect();
-                    for q in quotes.iter_mut() {
-                        if let Some(&ref_price) = ref_map.get(&q.symbol) {
-                            if cross_check_diff_pct(q.price, ref_price) {
-                                q.suspect = true;
-                            }
-                        }
-                    }
+        if let Some(cross) = &self.cross_check
+            && cross.source() != self.active_source
+            && let Ok(ref_quotes) = cross.fetch_quotes(symbols).await
+        {
+            let ref_map: HashMap<String, f64> = ref_quotes
+                .into_iter()
+                .map(|q| (q.symbol, q.price))
+                .collect();
+            for q in quotes.iter_mut() {
+                if let Some(&ref_price) = ref_map.get(&q.symbol)
+                    && cross_check_diff_pct(q.price, ref_price)
+                {
+                    q.suspect = true;
                 }
             }
         }
@@ -275,6 +274,7 @@ mod tests {
                     volume: 1000.0,
                     amount: 100000.0,
                     turnover_pct: None,
+                    pe_ratio: None,
                     bid: [None; 5],
                     ask: [None; 5],
                     ts: 0,

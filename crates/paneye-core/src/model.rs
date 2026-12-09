@@ -84,6 +84,8 @@ pub struct Quote {
     /// Normalized to quote currency (CNY Yuan or HKD)
     pub amount: f64,
     pub turnover_pct: Option<f64>,
+    #[serde(default)]
+    pub pe_ratio: Option<f64>,
     pub bid: [Option<(f64, f64)>; 5],
     pub ask: [Option<(f64, f64)>; 5],
     pub ts: i64,
@@ -109,6 +111,21 @@ impl Quote {
             0.0
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeSide {
+    Buy,
+    Sell,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TickTrade {
+    pub time: String,
+    pub price: f64,
+    pub volume: f64,
+    pub side: TradeSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,13 +253,43 @@ impl DisplayMode {
 pub enum SortMode {
     Manual,
     PctDesc,
+    PctAsc,
+    PriceDesc,
+    PriceAsc,
 }
 
 impl SortMode {
+    pub const ALL: [SortMode; 5] = [
+        SortMode::Manual,
+        SortMode::PctDesc,
+        SortMode::PctAsc,
+        SortMode::PriceDesc,
+        SortMode::PriceAsc,
+    ];
+
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Manual => "添加顺序",
+            Self::Manual => "自定义顺序",
             Self::PctDesc => "涨跌幅降序",
+            Self::PctAsc => "涨跌幅升序",
+            Self::PriceDesc => "最新价降序",
+            Self::PriceAsc => "最新价升序",
+        }
+    }
+
+    pub fn toggle_pct(self) -> Self {
+        match self {
+            Self::PctDesc => Self::PctAsc,
+            Self::PctAsc => Self::Manual,
+            _ => Self::PctDesc,
+        }
+    }
+
+    pub fn toggle_price(self) -> Self {
+        match self {
+            Self::PriceDesc => Self::PriceAsc,
+            Self::PriceAsc => Self::Manual,
+            _ => Self::PriceDesc,
         }
     }
 }
@@ -287,6 +334,10 @@ pub struct AppSettings {
     pub floating_pill_compact: bool,
     pub floating_pill_opacity: u8,
     pub floating_pill_pos: Option<(i32, i32)>,
+    pub poll_window_enabled: bool,
+    pub poll_weekdays_only: bool,
+    pub poll_start_minute: u16,
+    pub poll_end_minute: u16,
 }
 
 impl Default for AppSettings {
@@ -306,6 +357,10 @@ impl Default for AppSettings {
             floating_pill_compact: false,
             floating_pill_opacity: 90,
             floating_pill_pos: None,
+            poll_window_enabled: true,
+            poll_weekdays_only: true,
+            poll_start_minute: 540,
+            poll_end_minute: 960,
         }
     }
 }

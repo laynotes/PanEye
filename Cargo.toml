@@ -29,6 +29,7 @@ gpui-kit = "=0.13.0"
 gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-kit"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
     "NSAttributedString",
     "NSButton",
     "NSCell",
@@ -39,14 +40,16 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSFontDescriptor",
     "NSImage",
     "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSParagraphStyle",
     "NSResponder",
-    "NSRunningApplication",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSView",
     "NSWindow",
-    "NSWorkspace",
     "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [

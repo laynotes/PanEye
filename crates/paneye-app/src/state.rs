@@ -6,17 +6,55 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global};
 use paneye_core::{
     AppSettings, ChartData, ChartProvider, CoreState, DisplayMode, FlashDirection, KlinePeriod,
-    Market, QuoteEngine, SearchResult, SortMode, Source, ThemePreference, WatchlistItem,
+    Market, Quote, QuoteEngine, SearchResult, SortMode, Source, ThemePreference, TradingCalendar,
+    WatchlistItem, format_menubar,
 };
 use paneye_providers::ProviderSuite;
-use paneye_store::{AppPaths, save_settings, save_watchlist, set_autostart};
+use paneye_store::{
+    AppPaths, QuoteCache, save_quote_cache, save_settings, save_watchlist, set_autostart,
+};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::tray_controller::TrayController;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketFilter {
+    All,
+    A,
+    Hk,
+    Index,
+}
+
+impl MarketFilter {
+    pub const ALL: [MarketFilter; 4] = [
+        MarketFilter::All,
+        MarketFilter::A,
+        MarketFilter::Hk,
+        MarketFilter::Index,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::A => "A股",
+            Self::Hk => "港股",
+            Self::Index => "指数",
+        }
+    }
+
+    pub fn matches(self, market: Market) -> bool {
+        match self {
+            Self::All => true,
+            Self::A => market == Market::A,
+            Self::Hk => market == Market::Hk,
+            Self::Index => market == Market::Index,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRoute {
@@ -55,11 +93,25 @@ pub struct AppModel {
     pub is_searching: bool,
     pub search_error: Option<String>,
     pub rotate_index: usize,
-    pub menubar_fit_tier: u8,
+    pub search_seq: u64,
+    pub chart_req_seq: u64,
+    pub trade_req_seq: u64,
+    pub is_loading_trades: bool,
+    pub trade_loaded_at: HashMap<String, Instant>,
+    pub last_cache_saved_at: Option<Instant>,
     pub panel_window: Option<AnyWindowHandle>,
     /// While the native panel is opening, the last requested visibility.
     #[cfg(target_os = "windows")]
     pub pending_panel_open: Option<bool>,
+    pub main_window: Option<AnyWindowHandle>,
+    pub main_window_opening: bool,
+    pub open_tabs: Vec<String>,
+    pub main_active_symbol: Option<String>,
+    pub main_chart_period: KlinePeriod,
+    pub main_filter: MarketFilter,
+    pub main_show_ma: bool,
+    pub main_show_vol: bool,
+    pub main_show_crosshair: bool,
     #[allow(dead_code)]
     pub floating_pill_window: Option<AnyWindowHandle>,
     #[allow(dead_code)]
@@ -72,6 +124,7 @@ impl AppModel {
     pub fn new(
         watchlist: Vec<WatchlistItem>,
         settings: AppSettings,
+        cached_quotes: Option<QuoteCache>,
         paths: AppPaths,
         runtime: tokio::runtime::Handle,
         providers: Arc<ProviderSuite>,
@@ -82,7 +135,22 @@ impl AppModel {
         } else {
             PanelRoute::Disclaimer
         };
-        let core = CoreState::new(watchlist, settings);
+        let open_tabs: Vec<String> = watchlist.iter().take(3).map(|w| w.symbol.clone()).collect();
+        let main_active_symbol = watchlist.first().map(|w| w.symbol.clone());
+        let mut core = CoreState::new(watchlist, settings);
+        if let Some(cache) = cached_quotes {
+            let now_utc = Utc::now();
+            let cal = TradingCalendar::shared();
+            for mut q in cache.quotes {
+                if core.contains_symbol(&q.symbol) {
+                    q.state = cal.market_state(q.market, now_utc);
+                    core.quotes.insert(q.symbol.clone(), q);
+                }
+            }
+            if !core.quotes.is_empty() {
+                core.last_updated_ts = Some(cache.saved_ts);
+            }
+        }
 
         Self {
             core,
@@ -100,10 +168,24 @@ impl AppModel {
             is_searching: false,
             search_error: None,
             rotate_index: 0,
-            menubar_fit_tier: 0,
+            search_seq: 0,
+            chart_req_seq: 0,
+            trade_req_seq: 0,
+            is_loading_trades: false,
+            trade_loaded_at: HashMap::new(),
+            last_cache_saved_at: None,
             panel_window: None,
             #[cfg(target_os = "windows")]
             pending_panel_open: None,
+            main_window: None,
+            main_window_opening: false,
+            open_tabs,
+            main_active_symbol,
+            main_chart_period: KlinePeriod::Day,
+            main_filter: MarketFilter::All,
+            main_show_ma: true,
+            main_show_vol: true,
+            main_show_crosshair: true,
             floating_pill_window: None,
             floating_pill_opening: false,
             v2_notice: None,
@@ -111,25 +193,75 @@ impl AppModel {
         }
     }
 
+    pub fn is_auto_poll_allowed(&self, now_utc: DateTime<Utc>) -> bool {
+        let markets: Vec<_> = self.core.watchlist.iter().map(|w| w.market).collect();
+        TradingCalendar::shared().is_auto_poll_allowed(&self.core.settings, &markets, now_utc)
+    }
+
+    pub fn save_quote_cache_now(&mut self, force: bool) {
+        if self.core.quotes.is_empty() {
+            return;
+        }
+        if !force
+            && self
+                .last_cache_saved_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+        {
+            return;
+        }
+        let saved_ts = self
+            .core
+            .last_updated_ts
+            .unwrap_or_else(|| Utc::now().timestamp());
+        let quotes: Vec<_> = self.core.quotes.values().cloned().collect();
+        if let Err(err) = save_quote_cache(&self.paths, &quotes, saved_ts) {
+            tracing::warn!(error = %err, "failed to save quote cache");
+        } else {
+            self.last_cache_saved_at = Some(Instant::now());
+        }
+    }
+
+    pub fn apply_quote_fetch_result(
+        &mut self,
+        res: Result<Vec<Quote>, paneye_core::ProviderError>,
+        active_source: Source,
+        force_cache_save: bool,
+    ) -> bool {
+        self.core.active_source = active_source;
+        let mut had_flashes = false;
+        match res {
+            Ok(quotes) => {
+                let now_inst = Instant::now();
+                let flashed = self.core.apply_quotes(quotes);
+                for (sym, dir) in flashed {
+                    self.flash_map.insert(sym, (dir, now_inst));
+                    had_flashes = true;
+                }
+                self.core.last_updated_ts = Some(Utc::now().timestamp());
+                self.core.last_error = None;
+                self.core.offline = false;
+                self.save_quote_cache_now(force_cache_save);
+            }
+            Err(err) => {
+                self.core.last_error = Some(err.to_string());
+                self.core.offline = true;
+            }
+        }
+        had_flashes
+    }
+
     pub fn sync_tray(cx: &mut App) {
-        let (core, rotate_idx, fit_tier) = {
+        let summary = {
             let model = cx.global::<AppModelGlobal>().model.read(cx);
-            (model.core.clone(), model.rotate_index, model.menubar_fit_tier)
+            format_menubar(&model.core, model.rotate_index)
         };
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
-            controller
-                .borrow_mut()
-                .sync_from_state(&core, rotate_idx, fit_tier, cx);
+            controller.borrow_mut().sync_summary(&summary, cx);
         }
     }
 
     pub fn reset_menubar_position(cx: &mut App) {
-        let model_entity = cx.global::<AppModelGlobal>().model.clone();
-        model_entity.update(cx, |m, cx| {
-            m.menubar_fit_tier = 0;
-            cx.notify();
-        });
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
             controller.borrow_mut().reset_position_right();
@@ -148,19 +280,12 @@ impl AppModel {
     pub fn quit_app(cx: &mut App) {
         if cx.has_global::<AppModelGlobal>() {
             let model_entity = cx.global::<AppModelGlobal>().model.clone();
-            let (panel_win, pill_win) = {
-                let m = model_entity.read(cx);
-                (m.panel_window, m.floating_pill_window)
-            };
+            let (panel_win, main_win, pill_win) = model_entity.update(cx, |m, _| {
+                m.save_quote_cache_now(true);
+                (m.panel_window, m.main_window, m.floating_pill_window)
+            });
             let active_windows = cx.windows();
-            if let Some(handle) = panel_win {
-                if active_windows.contains(&handle) {
-                    let _ = handle.update(cx, |_, window, _| {
-                        window.remove_window();
-                    });
-                }
-            }
-            if let Some(handle) = pill_win {
+            for handle in [panel_win, main_win, pill_win].into_iter().flatten() {
                 if active_windows.contains(&handle) {
                     let _ = handle.update(cx, |_, window, _| {
                         window.remove_window();
@@ -207,37 +332,23 @@ impl AppModel {
             });
 
             let Ok((res, active_source)) = rx.await else {
+                let _ = this.update(cx, |model, cx| {
+                    model.is_refreshing = false;
+                    cx.notify();
+                });
                 return;
             };
 
             let had_flashes = this
                 .update(cx, |model, cx| {
                     model.is_refreshing = false;
-                    model.core.active_source = active_source;
-                    let mut flashed_any = false;
-                    match res {
-                        Ok(quotes) => {
-                            let now_inst = Instant::now();
-                            let flashed = model.core.apply_quotes(quotes);
-                            for (sym, dir) in flashed {
-                                model.flash_map.insert(sym, (dir, now_inst));
-                                flashed_any = true;
-                            }
-                            model.core.last_updated_ts = Some(Utc::now().timestamp());
-                            model.core.last_error = None;
-                            model.core.offline = false;
-                        }
-                        Err(err) => {
-                            model.core.last_error = Some(err.to_string());
-                            model.core.offline = true;
-                        }
-                    }
+                    let flashed_any = model.apply_quote_fetch_result(res, active_source, true);
                     cx.notify();
                     flashed_any
                 })
                 .unwrap_or(false);
 
-            let _ = cx.update(Self::sync_tray);
+            cx.update(Self::sync_tray);
 
             if had_flashes {
                 cx.background_executor()
@@ -283,16 +394,18 @@ impl AppModel {
             Duration::from_secs(300)
         };
         let key = (symbol.clone(), period);
-        if !force {
-            if let Some(loaded_at) = self.chart_loaded_at.get(&key) {
-                if loaded_at.elapsed() < ttl && self.core.chart_cache.contains_key(&key) {
-                    self.is_loading_chart = false;
-                    self.chart_error = None;
-                    return;
-                }
-            }
+        if !force
+            && let Some(loaded_at) = self.chart_loaded_at.get(&key)
+            && loaded_at.elapsed() < ttl
+            && self.core.chart_cache.contains_key(&key)
+        {
+            self.is_loading_chart = false;
+            self.chart_error = None;
+            return;
         }
 
+        self.chart_req_seq = self.chart_req_seq.wrapping_add(1);
+        let req_seq = self.chart_req_seq;
         self.is_loading_chart = true;
         self.chart_error = None;
         cx.notify();
@@ -324,10 +437,10 @@ impl AppModel {
                             Err(e) => Err(e),
                         }
                     }
-                    _ => match primary_chart.fetch_kline(&sym_req, period, 48).await {
+                    _ => match primary_chart.fetch_kline(&sym_req, period, 70).await {
                         Ok(candles) => Ok(ChartData::Candles(candles)),
                         Err(e) if primary_chart.source() != Source::Tencent => {
-                            match fallback_chart.fetch_kline(&sym_req, period, 48).await {
+                            match fallback_chart.fetch_kline(&sym_req, period, 70).await {
                                 Ok(candles) => Ok(ChartData::Candles(candles)),
                                 Err(_) => Err(e),
                             }
@@ -339,11 +452,20 @@ impl AppModel {
             });
 
             let Ok(res) = rx.await else {
+                let _ = this.update(cx, |model, cx| {
+                    if model.chart_req_seq == req_seq {
+                        model.is_loading_chart = false;
+                        cx.notify();
+                    }
+                });
                 return;
             };
 
             let _ = this.update(cx, |model, cx| {
-                model.is_loading_chart = false;
+                let is_current = model.chart_req_seq == req_seq;
+                if is_current {
+                    model.is_loading_chart = false;
+                }
                 match res {
                     Ok(data) => {
                         if let ChartData::Minute { points, .. } = &data {
@@ -351,11 +473,14 @@ impl AppModel {
                         }
                         model.core.chart_cache.insert((symbol, period), data);
                         model.chart_loaded_at.insert(key, Instant::now());
-                        model.chart_error = None;
+                        if is_current {
+                            model.chart_error = None;
+                        }
                     }
-                    Err(err) => {
+                    Err(err) if is_current => {
                         model.chart_error = Some(err.to_string());
                     }
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -363,7 +488,130 @@ impl AppModel {
         .detach();
     }
 
+    pub fn load_trades_for(&mut self, symbol: String, force: bool, cx: &mut Context<Self>) {
+        let ttl = if self.is_auto_poll_allowed(Utc::now()) {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_secs(60)
+        };
+        if !force
+            && let Some(loaded_at) = self.trade_loaded_at.get(&symbol)
+            && loaded_at.elapsed() < ttl
+            && self.core.trade_cache.contains_key(&symbol)
+        {
+            self.is_loading_trades = false;
+            return;
+        }
+
+        self.trade_req_seq = self.trade_req_seq.wrapping_add(1);
+        let req_seq = self.trade_req_seq;
+        self.is_loading_trades = true;
+        cx.notify();
+
+        let providers = self.providers.clone();
+        let runtime = self.runtime.clone();
+        let sym_req = symbol.clone();
+
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = oneshot::channel();
+            runtime.spawn(async move {
+                let res = providers.fetch_trades(&sym_req, 30).await;
+                let _ = tx.send(res);
+            });
+
+            let Ok(res) = rx.await else {
+                let _ = this.update(cx, |model, cx| {
+                    if model.trade_req_seq == req_seq {
+                        model.is_loading_trades = false;
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+
+            let _ = this.update(cx, |model, cx| {
+                if model.trade_req_seq == req_seq {
+                    model.is_loading_trades = false;
+                }
+                if let Ok(trades) = res
+                    && !trades.is_empty()
+                {
+                    model.trade_loaded_at.insert(symbol.clone(), Instant::now());
+                    model.core.trade_cache.insert(symbol, trades);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_main_stock(&mut self, symbol: String, cx: &mut Context<Self>) {
+        self.main_active_symbol = Some(symbol.clone());
+        if !self.open_tabs.contains(&symbol) {
+            if self.open_tabs.len() >= 8
+                && let Some(pos) = self.open_tabs.iter().position(|s| s != &symbol)
+            {
+                self.open_tabs.remove(pos);
+            }
+            self.open_tabs.push(symbol.clone());
+        }
+        let period = self.main_chart_period;
+        self.load_chart_for(symbol.clone(), period, false, cx);
+        self.load_trades_for(symbol, false, cx);
+        cx.notify();
+    }
+
+    pub fn close_main_tab(&mut self, symbol: &str, cx: &mut Context<Self>) {
+        if self.open_tabs.len() <= 1 {
+            return;
+        }
+        let Some(pos) = self.open_tabs.iter().position(|s| s == symbol) else {
+            return;
+        };
+        self.open_tabs.remove(pos);
+        if self.main_active_symbol.as_deref() == Some(symbol) {
+            let next_idx = pos.min(self.open_tabs.len().saturating_sub(1));
+            if let Some(next_sym) = self.open_tabs.get(next_idx).cloned() {
+                self.main_active_symbol = Some(next_sym.clone());
+                let period = self.main_chart_period;
+                self.load_chart_for(next_sym.clone(), period, false, cx);
+                self.load_trades_for(next_sym, false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_main_chart_period(&mut self, period: KlinePeriod, cx: &mut Context<Self>) {
+        self.main_chart_period = period;
+        if let Some(sym) = self.main_active_symbol.clone() {
+            self.load_chart_for(sym, period, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_main_filter(&mut self, filter: MarketFilter, cx: &mut Context<Self>) {
+        self.main_filter = filter;
+        cx.notify();
+    }
+
+    pub fn toggle_main_ma(&mut self, cx: &mut Context<Self>) {
+        self.main_show_ma = !self.main_show_ma;
+        cx.notify();
+    }
+
+    pub fn toggle_main_vol(&mut self, cx: &mut Context<Self>) {
+        self.main_show_vol = !self.main_show_vol;
+        cx.notify();
+    }
+
+    pub fn toggle_main_crosshair(&mut self, cx: &mut Context<Self>) {
+        self.main_show_crosshair = !self.main_show_crosshair;
+        cx.notify();
+    }
+
     pub fn search_stocks(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        let req_seq = self.search_seq;
         let trimmed = query.trim().to_string();
         if trimmed.is_empty() {
             self.search_results.clear();
@@ -381,30 +629,49 @@ impl AppModel {
         let runtime = self.runtime.clone();
 
         cx.spawn(async move |this, cx| {
+            // Debounce typing to prevent spamming search APIs on every keystroke.
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let still_current = this
+                .read_with(cx, |m, _| m.search_seq == req_seq)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
             let q_clone = trimmed.clone();
             let (tx, rx) = oneshot::channel();
             runtime.spawn(async move {
                 let mut res = providers.search(&q_clone).await;
-                if let Ok(list) = &mut res {
-                    if list.is_empty() {
-                        if let Some(sym) = paneye_core::normalize_symbol(&q_clone) {
-                            list.push(SearchResult {
-                                market: paneye_core::infer_market(&sym),
-                                symbol: sym.clone(),
-                                name: paneye_core::display_code(&sym),
-                                source: Source::Tencent,
-                            });
-                        }
-                    }
+                if let Ok(list) = &mut res
+                    && list.is_empty()
+                    && let Some(sym) = paneye_core::normalize_symbol(&q_clone)
+                {
+                    list.push(SearchResult {
+                        market: paneye_core::infer_market(&sym),
+                        symbol: sym.clone(),
+                        name: paneye_core::display_code(&sym),
+                        source: Source::Tencent,
+                    });
                 }
                 let _ = tx.send(res);
             });
 
             let Ok(res) = rx.await else {
+                let _ = this.update(cx, |model, cx| {
+                    if model.search_seq == req_seq {
+                        model.is_searching = false;
+                        cx.notify();
+                    }
+                });
                 return;
             };
 
             let _ = this.update(cx, |model, cx| {
+                if model.search_seq != req_seq {
+                    return;
+                }
                 model.is_searching = false;
                 match res {
                     Ok(list) => {
@@ -465,6 +732,25 @@ impl AppModel {
             if matches!(&self.route, PanelRoute::Detail(s) if s == symbol) {
                 self.route = PanelRoute::List;
             }
+            if self.open_tabs.len() > 1 || self.core.watchlist.is_empty() {
+                self.open_tabs.retain(|s| s != symbol);
+            }
+            if self.main_active_symbol.as_deref() == Some(symbol) {
+                let next_sym = self
+                    .open_tabs
+                    .first()
+                    .cloned()
+                    .or_else(|| self.core.watchlist.first().map(|w| w.symbol.clone()));
+                self.main_active_symbol = next_sym.clone();
+                if let Some(sym) = next_sym {
+                    if !self.open_tabs.contains(&sym) {
+                        self.open_tabs.push(sym.clone());
+                    }
+                    let period = self.main_chart_period;
+                    self.load_chart_for(sym.clone(), period, false, cx);
+                    self.load_trades_for(sym, false, cx);
+                }
+            }
             cx.notify();
         }
     }
@@ -478,7 +764,6 @@ impl AppModel {
 
     pub fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
         self.core.settings.display_mode = mode;
-        self.menubar_fit_tier = 0;
         if mode == DisplayMode::Single && self.core.settings.locked_symbol.is_none() {
             self.core.settings.locked_symbol = self
                 .core
@@ -514,6 +799,28 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn reorder_stock(&mut self, from_symbol: &str, to_symbol: &str, cx: &mut Context<Self>) {
+        if from_symbol == to_symbol {
+            return;
+        }
+        let mut changed = false;
+        if self.core.settings.sort_mode != SortMode::Manual {
+            self.core.materialize_sorted_watchlist();
+            self.core.settings.sort_mode = SortMode::Manual;
+            let _ = save_settings(&self.paths, &self.core.settings);
+            changed = true;
+        }
+        if self.core.move_watchlist_item(from_symbol, to_symbol) {
+            if let Err(err) = save_watchlist(&self.paths, &self.core.watchlist) {
+                tracing::error!(error = %err, "failed to save watchlist");
+            }
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn set_primary_source(&mut self, source: Source, cx: &mut Context<Self>) {
         self.core.settings.primary_source = source;
         if self.core.settings.backup_source == source {
@@ -531,7 +838,9 @@ impl AppModel {
             let mut guard = engine.lock().await;
             guard.set_sources(source, backup);
         });
-        self.refresh_now(cx);
+        if self.is_auto_poll_allowed(Utc::now()) {
+            self.refresh_now(cx);
+        }
         cx.notify();
     }
 
@@ -573,6 +882,27 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn set_poll_window_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.core.settings.poll_window_enabled = enabled;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    pub fn set_poll_weekdays_only(&mut self, weekdays_only: bool, cx: &mut Context<Self>) {
+        self.core.settings.poll_weekdays_only = weekdays_only;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    pub fn set_poll_window_minutes(&mut self, start: u16, end: u16, cx: &mut Context<Self>) {
+        let s = start.min(1425);
+        let e = end.clamp(s + 15, 1440);
+        self.core.settings.poll_start_minute = s;
+        self.core.settings.poll_end_minute = e;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
     #[allow(dead_code)]
     pub fn set_floating_pill_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.core.settings.floating_pill_enabled = enabled;
@@ -596,10 +926,11 @@ impl AppModel {
 
     #[allow(dead_code)]
     pub fn set_floating_pill_pos(&mut self, pos: Option<(i32, i32)>, cx: &mut Context<Self>) {
-        if let (Some((nx, ny)), Some((ox, oy))) = (pos, self.core.settings.floating_pill_pos) {
-            if (nx - ox).abs() < 2 && (ny - oy).abs() < 2 {
-                return;
-            }
+        if let (Some((nx, ny)), Some((ox, oy))) = (pos, self.core.settings.floating_pill_pos)
+            && (nx - ox).abs() < 2
+            && (ny - oy).abs() < 2
+        {
+            return;
         }
         if self.core.settings.floating_pill_pos == pos {
             return;

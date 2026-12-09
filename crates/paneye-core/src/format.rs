@@ -38,6 +38,65 @@ pub struct MenubarSummary {
     pub tooltip: String,
 }
 
+pub const MAX_MENUBAR_NAME_UNITS: usize = 8;
+
+fn char_display_units(ch: char) -> usize {
+    if ch.is_ascii() { 1 } else { 2 }
+}
+
+fn display_units(s: &str) -> usize {
+    s.chars().map(char_display_units).sum()
+}
+
+fn truncate_display_units(s: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0_usize;
+    for ch in s.chars() {
+        let w = char_display_units(ch);
+        if used + w > max_units {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.trim_end_matches(['-', ' ']).to_string()
+}
+
+/// Fits a stock name into a fixed menu bar budget (8 units = 4 Chinese characters).
+/// Names that already fit (e.g. "哈药股份", "腾讯控股", "美团-W") are kept verbatim;
+/// longer HK/verbose names first drop "-SW"/"-W"/"-B"/"-S" before capping at 4 CJK chars.
+pub fn fit_menubar_name(name: &str, max_units: usize) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || display_units(trimmed) <= max_units {
+        return trimmed.to_string();
+    }
+
+    let mut candidate = trimmed;
+    for suffix in ["-SW", "-W", "-B", "-S"] {
+        if let Some(stripped) = candidate.strip_suffix(suffix) {
+            candidate = stripped.trim();
+            break;
+        }
+    }
+
+    let fitted = truncate_display_units(candidate, max_units);
+    if fitted.is_empty() {
+        truncate_display_units(trimmed, max_units)
+    } else {
+        fitted
+    }
+}
+
+pub fn fmt_menubar_pct(pct: f64) -> String {
+    if pct.abs() >= 1000.0 {
+        format!("{pct:+.0}%")
+    } else if pct.abs() >= 100.0 {
+        format!("{pct:+.1}%")
+    } else {
+        fmt_pct(pct)
+    }
+}
+
 pub fn short_name(name: &str) -> String {
     let trimmed = name
         .trim()
@@ -58,6 +117,54 @@ pub fn fmt_price(price: f64, market: Market) -> String {
         format!("{price:.3}")
     } else {
         format!("{price:.2}")
+    }
+}
+
+pub fn fmt_number_commas(price: f64, decimals: usize) -> String {
+    let fixed = format!("{price:.decimals$}");
+    let (neg, unsigned) = if let Some(rest) = fixed.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, fixed.as_str())
+    };
+    let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let bytes = int_part.as_bytes();
+    let mut grouped = String::with_capacity(bytes.len() + bytes.len() / 3 + 8);
+    for (idx, &b) in bytes.iter().enumerate() {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(b as char);
+    }
+    let mut out = String::with_capacity(grouped.len() + frac_part.len() + 2);
+    if neg {
+        out.push('-');
+    }
+    out.push_str(&grouped);
+    if !frac_part.is_empty() {
+        out.push('.');
+        out.push_str(frac_part);
+    }
+    out
+}
+
+pub fn fmt_price_commas(price: f64, market: Market) -> String {
+    let decimals = if market == Market::Hk && price > 0.0 && price < 10.0 {
+        3
+    } else {
+        2
+    };
+    fmt_number_commas(price, decimals)
+}
+
+pub fn compute_order_book_ratio(quote: &Quote) -> Option<f64> {
+    let bid_sum: f64 = quote.bid.iter().flatten().map(|(_, vol)| *vol).sum();
+    let ask_sum: f64 = quote.ask.iter().flatten().map(|(_, vol)| *vol).sum();
+    let total = bid_sum + ask_sum;
+    if total <= 0.0 {
+        None
+    } else {
+        Some((bid_sum - ask_sum) / total * 100.0)
     }
 }
 
@@ -139,16 +246,16 @@ fn spans_to_title(spans: &[ColoredSpan]) -> String {
 }
 
 fn pick_leader<'a>(quotes: &[&'a Quote]) -> &'a Quote {
-    quotes
-        .iter()
-        .copied()
-        .max_by(|a, b| {
-            a.pct_change()
-                .abs()
-                .partial_cmp(&b.pct_change().abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .unwrap()
+    let mut best = quotes[0];
+    let mut best_abs = best.pct_change().abs();
+    for &q in &quotes[1..] {
+        let abs = q.pct_change().abs();
+        if abs > best_abs {
+            best = q;
+            best_abs = abs;
+        }
+    }
+    best
 }
 
 fn compact_pct_1(pct: f64) -> String {
@@ -230,13 +337,14 @@ fn format_with_mode(
                     },
                 ]
             } else {
+                let fname = fit_menubar_name(&best.name, MAX_MENUBAR_NAME_UNITS);
                 vec![
                     ColoredSpan {
-                        text: format!("{} ", best.name),
+                        text: format!("{fname} "),
                         direction: PriceDirection::Flat,
                     },
                     ColoredSpan {
-                        text: fmt_pct(pct),
+                        text: fmt_menubar_pct(pct),
                         direction: dir,
                     },
                 ]
@@ -276,13 +384,14 @@ fn format_with_mode(
                     },
                 ]
             } else {
+                let fname = fit_menubar_name(&picked.name, MAX_MENUBAR_NAME_UNITS);
                 vec![
                     ColoredSpan {
-                        text: format!("{} ", picked.name),
+                        text: format!("{fname} "),
                         direction: PriceDirection::Flat,
                     },
                     ColoredSpan {
-                        text: fmt_pct(pct),
+                        text: fmt_menubar_pct(pct),
                         direction: dir,
                     },
                 ]
@@ -317,13 +426,14 @@ fn format_with_mode(
                     },
                 ]
             } else {
+                let fname = fit_menubar_name(&picked.name, MAX_MENUBAR_NAME_UNITS);
                 vec![
                     ColoredSpan {
-                        text: format!("{} ", picked.name),
+                        text: format!("{fname} "),
                         direction: PriceDirection::Flat,
                     },
                     ColoredSpan {
-                        text: fmt_pct(pct),
+                        text: fmt_menubar_pct(pct),
                         direction: dir,
                     },
                 ]
@@ -367,13 +477,14 @@ fn format_with_mode(
                     },
                 ]
             } else {
+                let fname = fit_menubar_name(&idx.name, MAX_MENUBAR_NAME_UNITS);
                 vec![
                     ColoredSpan {
-                        text: format!("{} ", idx.name),
+                        text: format!("{fname} "),
                         direction: PriceDirection::Flat,
                     },
                     ColoredSpan {
-                        text: format!("{:.2} {}", idx.price, fmt_pct(pct)),
+                        text: fmt_menubar_pct(pct),
                         direction: dir,
                     },
                 ]
@@ -402,11 +513,11 @@ fn format_with_mode(
             } else {
                 vec![
                     ColoredSpan {
-                        text: "自选 ".to_string(),
+                        text: "自选均值 ".to_string(),
                         direction: PriceDirection::Flat,
                     },
                     ColoredSpan {
-                        text: fmt_pct(avg),
+                        text: fmt_menubar_pct(avg),
                         direction: dir,
                     },
                 ]
@@ -467,23 +578,27 @@ fn format_with_mode(
         }
     };
 
-    let final_dir = if state.offline {
+    let (final_dir, final_tooltip) = if state.offline {
         if mode != DisplayMode::IconOnly {
-            spans.push(ColoredSpan {
-                text: if compact { " !" } else { " (离线)" }.to_string(),
-                direction: PriceDirection::Offline,
-            });
+            if compact {
+                spans.push(ColoredSpan {
+                    text: " !".to_string(),
+                    direction: PriceDirection::Offline,
+                });
+            } else if let Some(last) = spans.last_mut() {
+                last.direction = PriceDirection::Offline;
+            }
         }
-        PriceDirection::Offline
+        (PriceDirection::Offline, format!("{tooltip} · 离线"))
     } else {
-        direction
+        (direction, tooltip)
     };
 
     MenubarSummary {
         title: spans_to_title(&spans),
         spans,
         direction: final_dir,
-        tooltip,
+        tooltip: final_tooltip,
     }
 }
 
@@ -535,6 +650,7 @@ mod tests {
             volume: 32_000.0,
             amount: 540_000_000.0,
             turnover_pct: Some(0.32),
+            pe_ratio: None,
             bid: [None; 5],
             ask: [None; 5],
             ts: 0,
@@ -597,12 +713,13 @@ mod tests {
         // Index
         state.settings.display_mode = DisplayMode::Index;
         let s = format_menubar(&state, 0);
-        assert_eq!(s.title, "上证指数 3640.00 +1.11%");
+        assert_eq!(s.title, "上证指数 +1.11%");
+        assert!(s.tooltip.contains("3640.00"));
 
         // Average
         state.settings.display_mode = DisplayMode::Average;
         let s = format_menubar(&state, 0);
-        assert_eq!(s.title, "自选 +0.70%");
+        assert_eq!(s.title, "自选均值 +0.70%");
 
         // Legacy Multi / IconOnly normalize to single full-name Leader in menu bar
         state.settings.display_mode = DisplayMode::Multi;
@@ -675,7 +792,7 @@ mod tests {
         state.settings.display_mode = DisplayMode::Index;
         assert_eq!(format_floating_pill(&state, 0).title, "上证 +1.1%");
 
-        // Legacy settings JSON defaults floating_pill_enabled to false
+        // Legacy settings JSON defaults floating_pill_enabled to false and poll window to workdays 09:00-16:00
         let legacy: crate::model::AppSettings =
             serde_json::from_str(r#"{"disclaimer_accepted":true}"#).unwrap();
         assert!(legacy.disclaimer_accepted);
@@ -683,5 +800,69 @@ mod tests {
         assert!(!legacy.floating_pill_compact);
         assert_eq!(legacy.floating_pill_opacity, 90);
         assert_eq!(legacy.floating_pill_pos, None);
+        assert!(legacy.poll_window_enabled);
+        assert!(legacy.poll_weekdays_only);
+        assert_eq!(legacy.poll_start_minute, 540);
+        assert_eq!(legacy.poll_end_minute, 960);
+    }
+
+    #[test]
+    fn fits_menubar_names_pcts_ties_and_offline() {
+        assert_eq!(fit_menubar_name("哈药股份", MAX_MENUBAR_NAME_UNITS), "哈药股份");
+        assert_eq!(fit_menubar_name("腾讯控股", MAX_MENUBAR_NAME_UNITS), "腾讯控股");
+        assert_eq!(fit_menubar_name("阿里巴巴-W", MAX_MENUBAR_NAME_UNITS), "阿里巴巴");
+        assert_eq!(fit_menubar_name("京东集团-SW", MAX_MENUBAR_NAME_UNITS), "京东集团");
+        assert_eq!(fit_menubar_name("中国石油股份", MAX_MENUBAR_NAME_UNITS), "中国石油");
+        assert_eq!(fit_menubar_name("美团-W", MAX_MENUBAR_NAME_UNITS), "美团-W");
+        assert_eq!(fit_menubar_name("*ST正平", MAX_MENUBAR_NAME_UNITS), "*ST正平");
+
+        assert_eq!(fmt_menubar_pct(10.06), "+10.06%");
+        assert_eq!(fmt_menubar_pct(125.43), "+125.4%");
+        assert_eq!(fmt_menubar_pct(-125.43), "-125.4%");
+        assert_eq!(fmt_menubar_pct(1250.0), "+1250%");
+        assert_eq!(fmt_menubar_pct(-2.01), "-2.01%");
+        assert_eq!(fmt_menubar_pct(0.0), "0.00%");
+
+        let mut state = CoreState::new(
+            vec![
+                WatchlistItem {
+                    symbol: "sh600519".into(),
+                    name: "贵州茅台".into(),
+                    market: Market::A,
+                },
+                WatchlistItem {
+                    symbol: "hk00700".into(),
+                    name: "腾讯控股".into(),
+                    market: Market::Hk,
+                },
+            ],
+            Default::default(),
+        );
+        state.apply_quotes(vec![
+            make_quote("sh600519", "贵州茅台", Market::A, 102.0, 100.0), // +2.00%
+            make_quote("hk00700", "腾讯控股", Market::Hk, 98.0, 100.0),   // -2.00%
+        ]);
+        // Tie keeps earlier watchlist item cleanly
+        let s = format_menubar(&state, 0);
+        assert_eq!(s.title, "贵州茅台 +2.00%");
+
+        // Offline keeps fixed width (no "(离线)" suffix overflow), turns pct amber & updates tooltip
+        state.offline = true;
+        let off = format_menubar(&state, 0);
+        assert_eq!(off.title, "贵州茅台 +2.00%");
+        assert_eq!(off.direction, PriceDirection::Offline);
+        assert_eq!(off.spans[1].direction, PriceDirection::Offline);
+        assert!(off.tooltip.ends_with(" · 离线"));
+
+        assert_eq!(fmt_price_commas(1506.35, Market::A), "1,506.35");
+        assert_eq!(fmt_price_commas(350.52, Market::Hk), "350.52");
+        assert_eq!(fmt_price_commas(8.123, Market::Hk), "8.123");
+
+        let mut book_q = make_quote("sh600519", "贵州茅台", Market::A, 1506.35, 1532.88);
+        assert_eq!(compute_order_book_ratio(&book_q), None);
+        book_q.bid[0] = Some((1506.34, 600.0));
+        book_q.ask[0] = Some((1506.36, 400.0));
+        let ratio = compute_order_book_ratio(&book_q).unwrap();
+        assert!((ratio - 20.0).abs() < 1e-6);
     }
 }

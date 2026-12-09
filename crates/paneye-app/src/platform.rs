@@ -17,11 +17,15 @@ pub fn configure_floating_hud_window(window: &Window) {
 }
 
 pub fn configure_popup_panel_window(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::configure_popup_panel_window(window);
+    }
     #[cfg(target_os = "windows")]
     {
         crate::windows::configure_popup_panel_window(window);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
     }
@@ -340,6 +344,37 @@ pub fn popup_bounds_top_right(
     }
     (
         WindowBounds::Windowed(Bounds::new(point(px(100.0), px(32.0)), panel_size)),
+        None,
+    )
+}
+
+pub fn main_window_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let displays = cx.displays();
+    let primary = cx.primary_display();
+    let target = primary.as_ref().or_else(|| displays.first());
+    if let Some(disp) = target {
+        let vis = disp.visible_bounds();
+        let left: f32 = vis.left().into();
+        let top: f32 = vis.top().into();
+        let vis_w: f32 = vis.size.width.into();
+        let vis_h: f32 = vis.size.height.into();
+        let w = 1280.0_f32.min((vis_w - 40.0).max(960.0));
+        let h = 800.0_f32.min((vis_h - 40.0).max(620.0));
+        let x = left + ((vis_w - w) * 0.5).max(8.0);
+        let y = top + ((vis_h - h) * 0.5).max(8.0);
+        return (
+            WindowBounds::Windowed(Bounds::new(
+                point(px(x), px(y)),
+                gpui_kit::size(px(w), px(h)),
+            )),
+            Some(disp.id()),
+        );
+    }
+    (
+        WindowBounds::Windowed(Bounds::new(
+            point(px(80.0), px(60.0)),
+            gpui_kit::size(px(1280.0), px(800.0)),
+        )),
         None,
     )
 }

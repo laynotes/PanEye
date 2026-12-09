@@ -157,15 +157,15 @@ impl Render for FloatingPillView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _cx| {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    if let Some(start) = this.drag_start {
-                        let dx: f32 = (ev.position.x - start.x).into();
-                        let dy: f32 = (ev.position.y - start.y).into();
-                        if dx * dx + dy * dy > 9.0 {
-                            this.dragged = true;
-                            this.drag_start = None;
-                            platform::start_window_drag(window);
-                        }
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && let Some(start) = this.drag_start
+                {
+                    let dx: f32 = (ev.position.x - start.x).into();
+                    let dy: f32 = (ev.position.y - start.y).into();
+                    if dx * dx + dy * dy > 9.0 {
+                        this.dragged = true;
+                        this.drag_start = None;
+                        platform::start_window_drag(window);
                     }
                 }
             }))
