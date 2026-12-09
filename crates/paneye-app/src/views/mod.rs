@@ -1,6 +1,7 @@
 pub mod chart_canvas;
 pub mod detail_view;
 pub mod disclaimer_view;
+pub mod drag;
 pub mod floating_pill;
 pub mod list_view;
 pub mod main_window;

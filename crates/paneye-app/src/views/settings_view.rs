@@ -479,7 +479,7 @@ pub fn render_settings_view(
     content = content.child(poll_window_section);
 
     // Sort mode
-    let sort_pills: Vec<AnyElement> = [SortMode::Manual, SortMode::PctDesc]
+    let sort_pills: Vec<AnyElement> = SortMode::ALL
         .iter()
         .map(|&sort| {
             let m_clone = model_entity.clone();

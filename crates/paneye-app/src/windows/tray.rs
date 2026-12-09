@@ -15,6 +15,7 @@ gpui_kit::actions!(
     [
         TogglePanel,
         OpenMainWindow,
+        RefreshQuotes,
         ToggleFloatingBar,
         ResetFloatingBarPos,
         OpenSettings,
@@ -28,6 +29,19 @@ pub fn register_actions(cx: &mut App) {
     })
     .on_action(|_: &OpenMainWindow, cx| {
         window_manager::open_main_window(cx);
+    })
+    .on_action(|_: &RefreshQuotes, cx| {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        model_entity.update(cx, |m, cx| {
+            m.refresh_now(cx);
+            if m.main_window.is_some()
+                && let Some(sym) = m.main_active_symbol.clone()
+            {
+                let period = m.main_chart_period;
+                m.load_chart_for(sym.clone(), period, true, cx);
+                m.load_trades_for(sym, true, cx);
+            }
+        });
     })
     .on_action(|_: &ToggleFloatingBar, cx| {
         let model_entity = cx.global::<AppModelGlobal>().model.clone();
@@ -68,7 +82,8 @@ pub fn build_tray_menu(cx: &mut App) -> Vec<MenuItem> {
 
     vec![
         MenuItem::action("打开 / 收起看板", TogglePanel),
-        MenuItem::action("打开主窗口", OpenMainWindow),
+        MenuItem::action("显示主窗口", OpenMainWindow),
+        MenuItem::action("立即刷新行情", RefreshQuotes),
         MenuItem::separator(),
         MenuItem::action(
             if pill_enabled {

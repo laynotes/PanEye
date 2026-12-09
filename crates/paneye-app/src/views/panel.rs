@@ -25,7 +25,7 @@ pub fn target_panel_height(model: &AppModel) -> f32 {
         PanelRoute::List => {
             let rows = model.core.watchlist.len().clamp(1, 6) as f32;
             let extra = if model.v2_notice.is_some() { 26.0 } else { 0.0 };
-            (rows * 48.0 + 114.0 + extra).clamp(240.0, 428.0)
+            (rows * 48.0 + 138.0 + extra).clamp(264.0, 452.0)
         }
         PanelRoute::Detail(_) => 396.0,
         PanelRoute::Search => 368.0,

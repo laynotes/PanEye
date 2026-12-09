@@ -3,7 +3,7 @@ use gpui_tray::Icon;
 use paneye_core::{MenubarSummary, PriceDirection};
 
 #[cfg(target_os = "macos")]
-use crate::macos::status_bar::MacStatusBar;
+use crate::macos::status_bar::{MacStatusBar, MacStatusEvent};
 #[cfg(not(target_os = "macos"))]
 use gpui_tray::Tray;
 
@@ -121,9 +121,9 @@ pub struct TrayController {
 
 impl TrayController {
     #[cfg(target_os = "macos")]
-    pub fn new_macos(click_tx: tokio::sync::mpsc::UnboundedSender<()>) -> anyhow::Result<Self> {
+    pub fn new_macos(event_tx: tokio::sync::mpsc::UnboundedSender<MacStatusEvent>) -> anyhow::Result<Self> {
         Ok(Self {
-            inner: MacStatusBar::new(click_tx)?,
+            inner: MacStatusBar::new(event_tx)?,
         })
     }
 

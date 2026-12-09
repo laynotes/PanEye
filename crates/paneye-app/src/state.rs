@@ -794,6 +794,28 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn reorder_stock(&mut self, from_symbol: &str, to_symbol: &str, cx: &mut Context<Self>) {
+        if from_symbol == to_symbol {
+            return;
+        }
+        let mut changed = false;
+        if self.core.settings.sort_mode != SortMode::Manual {
+            self.core.materialize_sorted_watchlist();
+            self.core.settings.sort_mode = SortMode::Manual;
+            let _ = save_settings(&self.paths, &self.core.settings);
+            changed = true;
+        }
+        if self.core.move_watchlist_item(from_symbol, to_symbol) {
+            if let Err(err) = save_watchlist(&self.paths, &self.core.watchlist) {
+                tracing::error!(error = %err, "failed to save watchlist");
+            }
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn set_primary_source(&mut self, source: Source, cx: &mut Context<Self>) {
         self.core.settings.primary_source = source;
         if self.core.settings.backup_source == source {

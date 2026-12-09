@@ -1,17 +1,21 @@
 use chrono::{FixedOffset, TimeZone, Utc};
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, SharedString, Window,
+    AnyElement, App, Entity, FontWeight, MouseButton, SharedString, Window,
+    assets::IconName as AssetIconName,
     component::{Icon, IconName},
     div, prelude::*, px,
 };
 use paneye_core::{
-    FlashDirection, TradingCalendar, TradingState, display_code, fmt_pct, fmt_price,
+    FlashDirection, SortMode, TradingCalendar, TradingState, display_code, fmt_pct, fmt_price,
 };
 
 use crate::{
     state::{AppModel, PanelRoute},
     theme::Palette,
-    views::chart_canvas::render_sparkline,
+    views::{
+        chart_canvas::render_sparkline,
+        drag::{DraggedStock, DraggedStockPreview, sort_indicator},
+    },
 };
 
 pub fn render_list_view(
@@ -56,16 +60,21 @@ pub fn render_list_view(
     let source_label = model.core.active_source.label_zh();
     let is_refreshing = model.is_refreshing;
     let v2_notice = model.v2_notice.clone();
+    let sort_mode = model.core.settings.sort_mode;
 
     let mut rows: Vec<AnyElement> = Vec::with_capacity(ordered.len());
-    for item in ordered {
+    for (row_idx, item) in ordered.into_iter().enumerate() {
         let sym = item.symbol.clone();
+        let sym_drag = sym.clone();
+        let sym_over = sym.clone();
+        let sym_drop = sym.clone();
         let sym_del = sym.clone();
         let quote = model.core.quotes.get(&sym);
         let name = quote
             .map(|q| q.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| item.name.clone());
+        let name_drag = name.clone();
         let code = display_code(&sym);
 
         let (price_str, pct_str, pct_val, price_col, pct_bg) = if let Some(q) = quote {
@@ -100,120 +109,161 @@ pub fn render_list_view(
 
         let badge = item.market.short_badge_zh();
         let model_for_open = model_entity.clone();
+        let model_for_drop = model_entity.clone();
         let model_for_del = model_entity.clone();
 
-        let mut row = div()
+        let row = div()
             .id(SharedString::from(format!("row-{sym}")))
             .w_full()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(8.0))
+            .gap(px(5.0))
+            .px(px(6.0))
             .py(px(6.0))
             .rounded(px(7.0))
+            .cursor_pointer()
             .when_some(flash_bg, |el, bg| el.bg(bg))
-            .hover(|s| s.bg(palette.hover));
-
-        // Left/center clickable area -> open detail
-        row = row.child(
-            div()
-                .id(SharedString::from(format!("open-{sym}")))
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .on_click(move |_, _window, cx| {
-                    model_for_open.update(cx, |m, cx| {
-                        m.open_detail(sym.clone(), cx);
-                    });
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text)
-                                        .truncate()
-                                        .child(SharedString::from(name)),
-                                )
-                                .when_some(badge, |el, b| {
-                                    el.child(
-                                        div()
-                                            .px(px(3.0))
-                                            .rounded(px(3.0))
-                                            .bg(palette.badge_bg)
-                                            .text_size(px(9.0))
-                                            .text_color(palette.dim)
-                                            .child(SharedString::from(b)),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(palette.dim2)
-                                .child(SharedString::from(code)),
-                        ),
-                )
-                .when_some(spark_el, |el, spark| el.child(spark))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(price_col)
-                        .child(SharedString::from(price_str)),
-                )
-                .child(
-                    div()
-                        .min_w(px(56.0))
-                        .px(px(5.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(pct_bg)
-                        .flex()
-                        .justify_end()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(price_col)
-                        .child(SharedString::from(pct_str)),
-                ),
-        );
-
-        // Trailing delete button
-        row = row.child(
-            div()
-                .id(SharedString::from(format!("del-{sym_del}")))
-                .p(px(4.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(palette.dim2)
-                .hover(|s| s.text_color(palette.up).bg(palette.badge_bg))
-                .on_click(move |_, _window, cx| {
-                    model_for_del.update(cx, |m, cx| {
-                        m.remove_stock(&sym_del, cx);
+            .hover(|s| s.bg(palette.hover))
+            .on_click(move |_, _window, cx| {
+                model_for_open.update(cx, |m, cx| {
+                    m.open_detail(sym.clone(), cx);
+                });
+            })
+            .on_drag(
+                DraggedStock {
+                    symbol: sym_drag,
+                    name: name_drag,
+                    from_idx: row_idx,
+                },
+                move |dragged, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| DraggedStockPreview::new(dragged, palette, false))
+                },
+            )
+            .drag_over::<DraggedStock>(move |style, dragged, _, _| {
+                if dragged.symbol == sym_over {
+                    style
+                } else if dragged.from_idx < row_idx {
+                    style
+                        .bg(palette.accent_bg)
+                        .border_b_2()
+                        .border_color(palette.accent)
+                } else {
+                    style
+                        .bg(palette.accent_bg)
+                        .border_t_2()
+                        .border_color(palette.accent)
+                }
+            })
+            .on_drop(move |dragged: &DraggedStock, _, cx| {
+                if dragged.symbol != sym_drop {
+                    model_for_drop.update(cx, |m, cx| {
+                        m.reorder_stock(&dragged.symbol, &sym_drop, cx);
                     });
                     AppModel::sync_tray(cx);
-                })
-                .child(Icon::new(IconName::Close).size(px(11.0))),
-        );
+                }
+            })
+            .child(
+                div()
+                    .opacity(0.45)
+                    .flex()
+                    .items_center()
+                    .child(
+                        Icon::new(AssetIconName::GripVertical)
+                            .size(px(10.0))
+                            .text_color(palette.dim2),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text)
+                                    .truncate()
+                                    .child(SharedString::from(name)),
+                            )
+                            .when_some(badge, |el, b| {
+                                el.child(
+                                    div()
+                                        .px(px(3.0))
+                                        .rounded(px(3.0))
+                                        .bg(palette.badge_bg)
+                                        .text_size(px(9.0))
+                                        .text_color(palette.dim)
+                                        .child(SharedString::from(b)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(palette.dim2)
+                            .child(SharedString::from(code)),
+                    ),
+            )
+            .when_some(spark_el, |el, spark| el.child(spark))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(price_col)
+                    .child(SharedString::from(price_str)),
+            )
+            .child(
+                div()
+                    .min_w(px(56.0))
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(pct_bg)
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(price_col)
+                    .child(SharedString::from(pct_str)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("del-{sym_del}")))
+                    .p(px(4.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(palette.dim2)
+                    .hover(|s| s.text_color(palette.up).bg(palette.badge_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _window, cx| {
+                        model_for_del.update(cx, |m, cx| {
+                            m.remove_stock(&sym_del, cx);
+                        });
+                        AppModel::sync_tray(cx);
+                    })
+                    .child(Icon::new(IconName::Close).size(px(11.0))),
+            );
 
         rows.push(row.into_any_element());
     }
+
+    let model_sort_manual = model_entity.clone();
+    let model_sort_price = model_entity.clone();
+    let model_sort_pct = model_entity.clone();
+    let manual_active = sort_mode == SortMode::Manual;
+    let price_active = matches!(sort_mode, SortMode::PriceAsc | SortMode::PriceDesc);
+    let pct_active = matches!(sort_mode, SortMode::PctAsc | SortMode::PctDesc);
 
     let model_refresh = model_entity.clone();
     let model_add = model_entity.clone();
@@ -309,6 +359,91 @@ pub fn render_list_view(
                             || overall_state == TradingState::Holiday),
                     |el| el.child("休市时段低频同步"),
                 ),
+        )
+        // Sortable column header bar
+        .child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .h(px(24.0))
+                .px(px(10.0))
+                .border_b_1()
+                .border_color(palette.divider)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_size(px(10.0))
+                .child(
+                    div()
+                        .id("pop-sort-manual")
+                        .flex_1()
+                        .cursor_pointer()
+                        .text_color(if manual_active {
+                            palette.accent
+                        } else {
+                            palette.dim2
+                        })
+                        .hover(|s| s.text_color(palette.text))
+                        .on_click(move |_, _, cx| {
+                            model_sort_manual.update(cx, |m, cx| {
+                                m.set_sort_mode(SortMode::Manual, cx);
+                            });
+                        })
+                        .child("自选排序"),
+                )
+                .child(
+                    div()
+                        .id("pop-sort-price")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .text_color(if price_active {
+                            palette.accent
+                        } else {
+                            palette.dim2
+                        })
+                        .hover(|s| s.text_color(palette.text))
+                        .on_click(move |_, _, cx| {
+                            model_sort_price.update(cx, |m, cx| {
+                                m.set_sort_mode(sort_mode.toggle_price(), cx);
+                            });
+                        })
+                        .child("最新价")
+                        .child(sort_indicator(
+                            sort_mode == SortMode::PriceAsc,
+                            sort_mode == SortMode::PriceDesc,
+                            palette,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("pop-sort-pct")
+                        .min_w(px(56.0))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(2.0))
+                        .text_color(if pct_active {
+                            palette.accent
+                        } else {
+                            palette.dim2
+                        })
+                        .hover(|s| s.text_color(palette.text))
+                        .on_click(move |_, _, cx| {
+                            model_sort_pct.update(cx, |m, cx| {
+                                m.set_sort_mode(sort_mode.toggle_pct(), cx);
+                            });
+                        })
+                        .child("涨跌幅")
+                        .child(sort_indicator(
+                            sort_mode == SortMode::PctAsc,
+                            sort_mode == SortMode::PctDesc,
+                            palette,
+                        )),
+                )
+                .child(div().w(px(18.0))),
         )
         // Watchlist rows
         .child(

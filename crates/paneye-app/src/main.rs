@@ -15,6 +15,7 @@ mod window_manager;
 mod windows;
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     fs::{self, OpenOptions},
     io::Write,
@@ -26,7 +27,7 @@ use std::{
 use chrono::Utc;
 #[cfg(target_os = "macos")]
 use gpui_kit::ActivationPolicy;
-use gpui_kit::{App, AppContext, QuitMode};
+use gpui_kit::{App, AppContext, AssetSource, QuitMode, Result as GpuiResult, SharedString};
 use paneye_core::{
     AppSettings, CoreState, DisplayMode, KlinePeriod, TradingCalendar, display_code, fmt_pct,
     fmt_price, format_menubar,
@@ -37,10 +38,45 @@ use paneye_store::{
 };
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "macos")]
+use crate::{macos::status_bar::MacStatusEvent, state::PanelRoute};
 use crate::{
     state::{AppModel, AppModelGlobal, TrayGlobal},
     tray_controller::TrayController,
 };
+
+const PANEYE_ICON_ASSET_PATH: &str = "brand/paneye-icon.png";
+static PANEYE_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/paneye-icon-1024.png");
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Crosshair, GripVertical, ArrowUpDown, ArrowUp, ArrowDown]
+);
+
+struct PanEyeAssets;
+
+impl AssetSource for PanEyeAssets {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        if path == PANEYE_ICON_ASSET_PATH {
+            return Ok(Some(Cow::Borrowed(PANEYE_ICON_PNG)));
+        }
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        if PANEYE_ICON_ASSET_PATH.starts_with(path) {
+            paths.push(PANEYE_ICON_ASSET_PATH.into());
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
 
 fn install_panic_hook(paths: &AppPaths) {
     let logs_dir = paths.logs_dir.clone();
@@ -281,7 +317,7 @@ fn main() {
     let providers = Arc::new(ProviderSuite::new());
 
     let app = gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(PanEyeAssets)
         .with_quit_mode(QuitMode::Explicit);
 
     app.on_reopen(|cx| {
@@ -319,16 +355,49 @@ fn main() {
 
             #[cfg(target_os = "macos")]
             let controller = {
-                let (click_tx, mut click_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                 cx.spawn(async move |cx| {
-                    while click_rx.recv().await.is_some() {
-                        cx.update(|cx| {
-                            window_manager::toggle_panel_from_tray(cx);
+                    while let Some(event) = event_rx.recv().await {
+                        cx.update(|cx| match event {
+                            MacStatusEvent::TogglePanel => {
+                                window_manager::toggle_panel_from_tray(cx);
+                            }
+                            MacStatusEvent::OpenMainWindow => {
+                                window_manager::open_main_window(cx);
+                            }
+                            MacStatusEvent::RefreshQuotes => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.refresh_now(cx);
+                                    if m.main_window.is_some()
+                                        && let Some(sym) = m.main_active_symbol.clone()
+                                    {
+                                        let period = m.main_chart_period;
+                                        m.load_chart_for(sym.clone(), period, true, cx);
+                                        m.load_trades_for(sym, true, cx);
+                                    }
+                                });
+                            }
+                            MacStatusEvent::OpenSettings => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.v2_notice = None;
+                                    m.route = PanelRoute::Settings;
+                                    cx.notify();
+                                });
+                                window_manager::open_panel_from_tray(cx);
+                            }
+                            MacStatusEvent::ResetPositionRight => {
+                                AppModel::reset_menubar_position(cx);
+                            }
+                            MacStatusEvent::QuitApp => {
+                                AppModel::quit_app(cx);
+                            }
                         });
                     }
                 })
                 .detach();
-                TrayController::new_macos(click_tx).expect("macOS native status item builds")
+                TrayController::new_macos(event_tx).expect("macOS native status item builds")
             };
 
             #[cfg(target_os = "windows")]

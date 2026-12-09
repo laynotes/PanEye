@@ -253,13 +253,43 @@ impl DisplayMode {
 pub enum SortMode {
     Manual,
     PctDesc,
+    PctAsc,
+    PriceDesc,
+    PriceAsc,
 }
 
 impl SortMode {
+    pub const ALL: [SortMode; 5] = [
+        SortMode::Manual,
+        SortMode::PctDesc,
+        SortMode::PctAsc,
+        SortMode::PriceDesc,
+        SortMode::PriceAsc,
+    ];
+
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Manual => "添加顺序",
+            Self::Manual => "自定义顺序",
             Self::PctDesc => "涨跌幅降序",
+            Self::PctAsc => "涨跌幅升序",
+            Self::PriceDesc => "最新价降序",
+            Self::PriceAsc => "最新价升序",
+        }
+    }
+
+    pub fn toggle_pct(self) -> Self {
+        match self {
+            Self::PctDesc => Self::PctAsc,
+            Self::PctAsc => Self::Manual,
+            _ => Self::PctDesc,
+        }
+    }
+
+    pub fn toggle_price(self) -> Self {
+        match self {
+            Self::PriceDesc => Self::PriceAsc,
+            Self::PriceAsc => Self::Manual,
+            _ => Self::PriceDesc,
         }
     }
 }

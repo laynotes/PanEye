@@ -12,7 +12,7 @@ use gpui_kit::{
     div, prelude::*, px,
 };
 use paneye_core::{
-    FlashDirection, KlinePeriod, Market, ThemePreference, TradeSide, TradingCalendar,
+    FlashDirection, KlinePeriod, Market, SortMode, ThemePreference, TradeSide, TradingCalendar,
     board_label_zh, compute_order_book_ratio, display_code, fmt_amount, fmt_chg, fmt_pct,
     fmt_price_commas, fmt_volume,
 };
@@ -22,6 +22,7 @@ use crate::{
     theme::{Palette, sync_gpui_theme, with_alpha},
     views::{
         chart_canvas::{DesktopChartOptions, render_desktop_chart_with_overlays},
+        drag::{DraggedStock, DraggedStockPreview, sort_indicator},
         settings_view::render_settings_view,
     },
 };
@@ -165,15 +166,9 @@ impl MainWindowView {
                             .items_center()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .size(px(20.0))
-                                    .rounded(px(6.0))
-                                    .bg(palette.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(gpui_kit::rgb(0xffffff))
-                                    .child(Icon::new(AssetIconName::Diamond).size(px(11.0))),
+                                gpui_kit::img("brand/paneye-icon.png")
+                                    .size(px(26.0))
+                                    .object_fit(gpui_kit::ObjectFit::Contain),
                             )
                             .child(
                                 div()
@@ -293,6 +288,7 @@ impl MainWindowView {
         let ordered = model.core.ordered_watchlist();
         let active_sym = model.main_active_symbol.clone();
         let filter = model.main_filter;
+        let sort_mode = model.core.settings.sort_mode;
         let calendar = TradingCalendar::shared();
         let now = Utc::now();
         let markets: Vec<_> = ordered.iter().map(|w| w.market).collect();
@@ -308,13 +304,17 @@ impl MainWindowView {
 
         let total_count = ordered.len();
         let mut rows: Vec<AnyElement> = Vec::with_capacity(filtered.len());
-        for item in filtered {
+        for (row_idx, item) in filtered.into_iter().enumerate() {
             let sym = item.symbol.clone();
+            let sym_drag = sym.clone();
+            let sym_over = sym.clone();
+            let sym_drop = sym.clone();
             let quote = model.core.quotes.get(&sym);
             let name = quote
                 .map(|q| q.name.clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| item.name.clone());
+            let name_drag = name.clone();
             let code_lower = sym.to_ascii_lowercase();
             let is_active = active_sym.as_deref() == Some(&sym);
 
@@ -351,11 +351,13 @@ impl MainWindowView {
             };
 
             let model_click = self.model.clone();
+            let model_drop = self.model.clone();
             rows.push(
                 div()
                     .id(SharedString::from(format!("main-wl-{sym}")))
                     .w_full()
-                    .px(px(12.0))
+                    .pl(px(8.0))
+                    .pr(px(14.0))
                     .py(px(8.0))
                     .border_l_2()
                     .border_color(if is_active {
@@ -380,6 +382,51 @@ impl MainWindowView {
                             m.select_main_stock(sym.clone(), cx);
                         });
                     })
+                    .on_drag(
+                        DraggedStock {
+                            symbol: sym_drag,
+                            name: name_drag,
+                            from_idx: row_idx,
+                        },
+                        move |dragged, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.new(|_| DraggedStockPreview::new(dragged, palette, true))
+                        },
+                    )
+                    .drag_over::<DraggedStock>(move |style, dragged, _, _| {
+                        if dragged.symbol == sym_over {
+                            style
+                        } else if dragged.from_idx < row_idx {
+                            style
+                                .bg(palette.accent_bg)
+                                .border_b_2()
+                                .border_color(palette.accent)
+                        } else {
+                            style
+                                .bg(palette.accent_bg)
+                                .border_t_2()
+                                .border_color(palette.accent)
+                        }
+                    })
+                    .on_drop(move |dragged: &DraggedStock, _, cx| {
+                        if dragged.symbol != sym_drop {
+                            model_drop.update(cx, |m, cx| {
+                                m.reorder_stock(&dragged.symbol, &sym_drop, cx);
+                            });
+                            AppModel::sync_tray(cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .opacity(0.45)
+                            .flex()
+                            .items_center()
+                            .child(
+                                Icon::new(AssetIconName::GripVertical)
+                                    .size(px(10.0))
+                                    .text_color(palette.dim2),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -512,6 +559,12 @@ impl MainWindowView {
         };
 
         let search_focus = self.search_input.clone();
+        let m_sort_manual = self.model.clone();
+        let m_sort_price = self.model.clone();
+        let m_sort_pct = self.model.clone();
+        let manual_active = sort_mode == SortMode::Manual;
+        let price_active = matches!(sort_mode, SortMode::PriceAsc | SortMode::PriceDesc);
+        let pct_active = matches!(sort_mode, SortMode::PctAsc | SortMode::PctDesc);
 
         div()
             .w(px(292.0))
@@ -592,9 +645,78 @@ impl MainWindowView {
                     .gap(px(6.0))
                     .text_size(px(10.0))
                     .text_color(palette.dim2)
-                    .child(div().flex_1().child("名称 / 代码"))
-                    .child(div().w(px(68.0)).flex().justify_end().child("最新价"))
-                    .child(div().w(px(58.0)).flex().justify_end().child("涨跌幅")),
+                    .child(
+                        div()
+                            .id("main-sort-manual")
+                            .flex_1()
+                            .cursor_pointer()
+                            .text_color(if manual_active {
+                                palette.text
+                            } else {
+                                palette.dim2
+                            })
+                            .hover(|s| s.text_color(palette.text))
+                            .on_click(move |_, _, cx| {
+                                m_sort_manual.update(cx, |m, cx| {
+                                    m.set_sort_mode(SortMode::Manual, cx);
+                                });
+                            })
+                            .child("名称 / 代码"),
+                    )
+                    .child(
+                        div()
+                            .id("main-sort-price")
+                            .w(px(68.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(2.0))
+                            .text_color(if price_active {
+                                palette.accent
+                            } else {
+                                palette.dim2
+                            })
+                            .hover(|s| s.text_color(palette.text))
+                            .on_click(move |_, _, cx| {
+                                m_sort_price.update(cx, |m, cx| {
+                                    m.set_sort_mode(sort_mode.toggle_price(), cx);
+                                });
+                            })
+                            .child("最新价")
+                            .child(sort_indicator(
+                                sort_mode == SortMode::PriceAsc,
+                                sort_mode == SortMode::PriceDesc,
+                                palette,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("main-sort-pct")
+                            .w(px(58.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(2.0))
+                            .text_color(if pct_active {
+                                palette.accent
+                            } else {
+                                palette.dim2
+                            })
+                            .hover(|s| s.text_color(palette.text))
+                            .on_click(move |_, _, cx| {
+                                m_sort_pct.update(cx, |m, cx| {
+                                    m.set_sort_mode(sort_mode.toggle_pct(), cx);
+                                });
+                            })
+                            .child("涨跌幅")
+                            .child(sort_indicator(
+                                sort_mode == SortMode::PctAsc,
+                                sort_mode == SortMode::PctDesc,
+                                palette,
+                            )),
+                    ),
             )
             .child(
                 div()
