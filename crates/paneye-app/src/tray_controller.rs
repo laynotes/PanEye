@@ -128,6 +128,14 @@ impl TrayController {
     }
 
     #[allow(dead_code)]
+    pub fn sync_display_mode(&mut self, _mode: paneye_core::DisplayMode) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.sync_display_mode(_mode);
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn refresh_menu(&mut self, _cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         {

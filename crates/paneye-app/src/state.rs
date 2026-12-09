@@ -251,13 +251,18 @@ impl AppModel {
     }
 
     pub fn sync_tray(cx: &mut App) {
-        let summary = {
+        let (summary, display_mode) = {
             let model = cx.global::<AppModelGlobal>().model.read(cx);
-            format_menubar(&model.core, model.rotate_index)
+            (
+                format_menubar(&model.core, model.rotate_index),
+                model.core.settings.display_mode.normalize_for_menubar(),
+            )
         };
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
-            controller.borrow_mut().sync_summary(&summary, cx);
+            let mut ctrl = controller.borrow_mut();
+            ctrl.sync_summary(&summary, cx);
+            ctrl.sync_display_mode(display_mode);
         }
     }
 

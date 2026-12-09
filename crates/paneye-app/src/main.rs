@@ -378,6 +378,11 @@ fn main() {
                                     }
                                 });
                             }
+                            MacStatusEvent::SetDisplayMode(mode) => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| m.set_display_mode(mode, cx));
+                                AppModel::sync_tray(cx);
+                            }
                             MacStatusEvent::OpenSettings => {
                                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
                                 model_entity.update(cx, |m, cx| {
@@ -386,9 +391,6 @@ fn main() {
                                     cx.notify();
                                 });
                                 window_manager::open_panel_from_tray(cx);
-                            }
-                            MacStatusEvent::ResetPositionRight => {
-                                AppModel::reset_menubar_position(cx);
                             }
                             MacStatusEvent::QuitApp => {
                                 AppModel::quit_app(cx);

@@ -18,6 +18,12 @@ use crate::{
     },
 };
 
+const COL_GAP: f32 = 6.0;
+const COL_SPARK_W: f32 = 46.0;
+const COL_PRICE_W: f32 = 66.0;
+const COL_PCT_W: f32 = 64.0;
+const COL_DEL_W: f32 = 20.0;
+
 pub fn render_list_view(
     model_entity: &Entity<AppModel>,
     palette: Palette,
@@ -117,7 +123,7 @@ pub fn render_list_view(
             .w_full()
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(COL_GAP))
             .px(px(6.0))
             .py(px(6.0))
             .rounded(px(7.0))
@@ -165,56 +171,83 @@ pub fn render_list_view(
             })
             .child(
                 div()
-                    .opacity(0.45)
-                    .flex()
-                    .items_center()
-                    .child(
-                        Icon::new(AssetIconName::GripVertical)
-                            .size(px(10.0))
-                            .text_color(palette.dim2),
-                    ),
-            )
-            .child(
-                div()
                     .flex_1()
                     .min_w(px(0.0))
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
                     .child(
                         div()
+                            .w(px(10.0))
+                            .flex_shrink_0()
+                            .opacity(0.45)
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .justify_center()
                             .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text)
-                                    .truncate()
-                                    .child(SharedString::from(name)),
-                            )
-                            .when_some(badge, |el, b| {
-                                el.child(
-                                    div()
-                                        .px(px(3.0))
-                                        .rounded(px(3.0))
-                                        .bg(palette.badge_bg)
-                                        .text_size(px(9.0))
-                                        .text_color(palette.dim)
-                                        .child(SharedString::from(b)),
-                                )
-                            }),
+                                Icon::new(AssetIconName::GripVertical)
+                                    .size(px(10.0))
+                                    .text_color(palette.dim2),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .text_color(palette.dim2)
-                            .child(SharedString::from(code)),
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .truncate()
+                                            .child(SharedString::from(name)),
+                                    )
+                                    .when_some(badge, |el, b| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(3.0))
+                                                .rounded(px(3.0))
+                                                .bg(palette.badge_bg)
+                                                .text_size(px(9.0))
+                                                .text_color(palette.dim)
+                                                .child(SharedString::from(b)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(palette.dim2)
+                                    .child(SharedString::from(code)),
+                            ),
                     ),
             )
-            .when_some(spark_el, |el, spark| el.child(spark))
             .child(
                 div()
+                    .w(px(COL_SPARK_W))
+                    .h(px(18.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(spark_el, |el, spark| el.child(spark)),
+            )
+            .child(
+                div()
+                    .w(px(COL_PRICE_W))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(price_col)
@@ -222,13 +255,15 @@ pub fn render_list_view(
             )
             .child(
                 div()
-                    .min_w(px(56.0))
+                    .w(px(COL_PCT_W))
+                    .flex_shrink_0()
                     .px(px(5.0))
                     .py(px(2.0))
                     .rounded(px(4.0))
                     .bg(pct_bg)
                     .flex()
                     .justify_end()
+                    .whitespace_nowrap()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(price_col)
@@ -237,7 +272,8 @@ pub fn render_list_view(
             .child(
                 div()
                     .id(SharedString::from(format!("del-{sym_del}")))
-                    .p(px(4.0))
+                    .size(px(COL_DEL_W))
+                    .flex_shrink_0()
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .flex()
@@ -366,17 +402,18 @@ pub fn render_list_view(
                 .w_full()
                 .flex_shrink_0()
                 .h(px(24.0))
-                .px(px(10.0))
+                .px(px(12.0))
                 .border_b_1()
                 .border_color(palette.divider)
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(COL_GAP))
                 .text_size(px(10.0))
                 .child(
                     div()
                         .id("pop-sort-manual")
                         .flex_1()
+                        .min_w(px(0.0))
                         .cursor_pointer()
                         .text_color(if manual_active {
                             palette.accent
@@ -393,10 +430,22 @@ pub fn render_list_view(
                 )
                 .child(
                     div()
+                        .w(px(COL_SPARK_W))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .text_color(palette.dim2)
+                        .child("走势"),
+                )
+                .child(
+                    div()
                         .id("pop-sort-price")
+                        .w(px(COL_PRICE_W))
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .flex()
                         .items_center()
+                        .justify_end()
                         .gap(px(2.0))
                         .text_color(if price_active {
                             palette.accent
@@ -419,7 +468,8 @@ pub fn render_list_view(
                 .child(
                     div()
                         .id("pop-sort-pct")
-                        .min_w(px(56.0))
+                        .w(px(COL_PCT_W))
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -443,7 +493,7 @@ pub fn render_list_view(
                             palette,
                         )),
                 )
-                .child(div().w(px(18.0))),
+                .child(div().w(px(COL_DEL_W)).flex_shrink_0()),
         )
         // Watchlist rows
         .child(
@@ -453,7 +503,8 @@ pub fn render_list_view(
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_y_scroll()
-                .p(px(4.0))
+                .px(px(6.0))
+                .py(px(4.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
