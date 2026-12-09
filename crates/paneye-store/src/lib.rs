@@ -256,6 +256,20 @@ mod tests {
         let s = paneye_core::AppSettings {
             display_mode: DisplayMode::Multi,
             disclaimer_accepted: true,
+            taskbar_enabled: true,
+            taskbar_source_mode: paneye_core::TaskbarSourceMode::MultiStock,
+            taskbar_slot_count: 3,
+            taskbar_multi_pick: paneye_core::TaskbarMultiPick::Pinned,
+            taskbar_multi_rotate: true,
+            taskbar_pinned_symbols: vec!["sh600519".into(), "hk00700".into()],
+            taskbar_layout: paneye_core::TaskbarLayout::SingleLine,
+            taskbar_font_scale: paneye_core::TaskbarFontScale::Large,
+            taskbar_color_style: paneye_core::TaskbarColorStyle::StealthMono,
+            taskbar_name_style: paneye_core::TaskbarNameStyle::Code,
+            taskbar_show_chg: true,
+            taskbar_show_arrow: true,
+            taskbar_align: paneye_core::TaskbarAlign::Left,
+            taskbar_offset_px: -16,
             ..Default::default()
         };
         save_settings(&paths, &s).unwrap();

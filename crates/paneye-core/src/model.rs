@@ -317,6 +317,152 @@ impl ThemePreference {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarSourceMode {
+    FollowDisplayMode,
+    MultiStock,
+}
+
+impl TaskbarSourceMode {
+    pub const ALL: [TaskbarSourceMode; 2] = [
+        TaskbarSourceMode::FollowDisplayMode,
+        TaskbarSourceMode::MultiStock,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::FollowDisplayMode => "跟随显示模式",
+            Self::MultiStock => "多只同屏",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarMultiPick {
+    WatchlistOrder,
+    Pinned,
+}
+
+impl TaskbarMultiPick {
+    pub const ALL: [TaskbarMultiPick; 2] = [
+        TaskbarMultiPick::WatchlistOrder,
+        TaskbarMultiPick::Pinned,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::WatchlistOrder => "按自选顺序",
+            Self::Pinned => "手动指定",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarLayout {
+    DoubleLine,
+    SingleLine,
+}
+
+impl TaskbarLayout {
+    pub const ALL: [TaskbarLayout; 2] = [
+        TaskbarLayout::DoubleLine,
+        TaskbarLayout::SingleLine,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::DoubleLine => "双行列表",
+            Self::SingleLine => "单行横向",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarFontScale {
+    Compact,
+    Standard,
+    Large,
+}
+
+impl TaskbarFontScale {
+    pub const ALL: [TaskbarFontScale; 3] = [
+        TaskbarFontScale::Compact,
+        TaskbarFontScale::Standard,
+        TaskbarFontScale::Large,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Compact => "紧凑",
+            Self::Standard => "标准",
+            Self::Large => "大",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarColorStyle {
+    RedUpGreenDown,
+    StealthMono,
+}
+
+impl TaskbarColorStyle {
+    pub const ALL: [TaskbarColorStyle; 2] = [
+        TaskbarColorStyle::RedUpGreenDown,
+        TaskbarColorStyle::StealthMono,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::RedUpGreenDown => "红涨绿跌",
+            Self::StealthMono => "摸鱼单色",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarNameStyle {
+    ShortName,
+    Code,
+}
+
+impl TaskbarNameStyle {
+    pub const ALL: [TaskbarNameStyle; 2] = [
+        TaskbarNameStyle::ShortName,
+        TaskbarNameStyle::Code,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::ShortName => "简称",
+            Self::Code => "代码",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarAlign {
+    Auto,
+    Left,
+    Right,
+}
+
+impl TaskbarAlign {
+    pub const ALL: [TaskbarAlign; 3] = [
+        TaskbarAlign::Auto,
+        TaskbarAlign::Left,
+        TaskbarAlign::Right,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::Left => "左侧",
+            Self::Right => "右侧",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -334,10 +480,42 @@ pub struct AppSettings {
     pub floating_pill_compact: bool,
     pub floating_pill_opacity: u8,
     pub floating_pill_pos: Option<(i32, i32)>,
+    pub taskbar_enabled: bool,
+    pub taskbar_source_mode: TaskbarSourceMode,
+    pub taskbar_slot_count: u8,
+    pub taskbar_multi_pick: TaskbarMultiPick,
+    pub taskbar_multi_rotate: bool,
+    pub taskbar_pinned_symbols: Vec<String>,
+    pub taskbar_layout: TaskbarLayout,
+    pub taskbar_font_scale: TaskbarFontScale,
+    pub taskbar_color_style: TaskbarColorStyle,
+    pub taskbar_name_style: TaskbarNameStyle,
+    pub taskbar_show_name: bool,
+    pub taskbar_show_price: bool,
+    pub taskbar_show_pct: bool,
+    pub taskbar_show_chg: bool,
+    pub taskbar_show_arrow: bool,
+    pub taskbar_align: TaskbarAlign,
+    pub taskbar_offset_px: i32,
     pub poll_window_enabled: bool,
     pub poll_weekdays_only: bool,
     pub poll_start_minute: u16,
     pub poll_end_minute: u16,
+}
+
+impl AppSettings {
+    pub fn taskbar_enabled_field_count(&self) -> usize {
+        [
+            self.taskbar_show_name,
+            self.taskbar_show_price,
+            self.taskbar_show_pct,
+            self.taskbar_show_chg,
+            self.taskbar_show_arrow,
+        ]
+        .into_iter()
+        .filter(|&v| v)
+        .count()
+    }
 }
 
 impl Default for AppSettings {
@@ -357,6 +535,23 @@ impl Default for AppSettings {
             floating_pill_compact: false,
             floating_pill_opacity: 90,
             floating_pill_pos: None,
+            taskbar_enabled: false,
+            taskbar_source_mode: TaskbarSourceMode::FollowDisplayMode,
+            taskbar_slot_count: 2,
+            taskbar_multi_pick: TaskbarMultiPick::WatchlistOrder,
+            taskbar_multi_rotate: false,
+            taskbar_pinned_symbols: Vec::new(),
+            taskbar_layout: TaskbarLayout::DoubleLine,
+            taskbar_font_scale: TaskbarFontScale::Standard,
+            taskbar_color_style: TaskbarColorStyle::RedUpGreenDown,
+            taskbar_name_style: TaskbarNameStyle::ShortName,
+            taskbar_show_name: true,
+            taskbar_show_price: true,
+            taskbar_show_pct: true,
+            taskbar_show_chg: false,
+            taskbar_show_arrow: false,
+            taskbar_align: TaskbarAlign::Auto,
+            taskbar_offset_px: 0,
             poll_window_enabled: true,
             poll_weekdays_only: true,
             poll_start_minute: 540,

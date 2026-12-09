@@ -28,6 +28,7 @@ gpui_kit::actions!(
         TogglePanel,
         OpenMainWindow,
         RefreshQuotes,
+        ToggleTaskbar,
         ToggleFloatingBar,
         ResetFloatingBarPos,
         OpenSettings,
@@ -54,6 +55,15 @@ pub fn register_actions(cx: &mut App) {
                 m.load_trades_for(sym, true, cx);
             }
         });
+    })
+    .on_action(|_: &ToggleTaskbar, cx| {
+        let model_entity = cx.global::<AppModelGlobal>().model.clone();
+        model_entity.update(cx, |m, cx| {
+            let next = !m.core.settings.taskbar_enabled;
+            m.set_taskbar_enabled(next, cx);
+        });
+        AppModel::sync_taskbar(cx);
+        AppModel::refresh_tray_menu(cx);
     })
     .on_action(|_: &ToggleFloatingBar, cx| {
         let model_entity = cx.global::<AppModelGlobal>().model.clone();
@@ -87,16 +97,27 @@ pub fn register_actions(cx: &mut App) {
 }
 
 pub fn build_tray_menu(cx: &mut App) -> Vec<MenuItem> {
-    let pill_enabled = cx
+    let (taskbar_enabled, pill_enabled) = cx
         .try_global::<AppModelGlobal>()
-        .map(|g| g.model.read(cx).core.settings.floating_pill_enabled)
-        .unwrap_or(true);
+        .map(|g| {
+            let s = &g.model.read(cx).core.settings;
+            (s.taskbar_enabled, s.floating_pill_enabled)
+        })
+        .unwrap_or((false, true));
 
     vec![
         MenuItem::action("打开 / 收起看板", TogglePanel),
         MenuItem::action("显示主窗口", OpenMainWindow),
         MenuItem::action("立即刷新行情", RefreshQuotes),
         MenuItem::separator(),
+        MenuItem::action(
+            if taskbar_enabled {
+                "隐藏任务栏看盘"
+            } else {
+                "显示任务栏看盘"
+            },
+            ToggleTaskbar,
+        ),
         MenuItem::action(
             if pill_enabled {
                 "隐藏桌面悬浮条"
@@ -240,8 +261,12 @@ impl TrayBlurTracker {
     }
 }
 
-pub(crate) fn tray_icon_bounds_under_cursor() -> Option<RECT> {
-    tray_icon_bounds().filter(cursor_is_in_tray_bounds)
+pub(crate) fn toggle_anchor_bounds_under_cursor() -> Option<RECT> {
+    tray_icon_bounds()
+        .filter(cursor_is_in_tray_bounds)
+        .or_else(|| {
+            crate::windows::taskbar::taskbar_widget_screen_rect().filter(cursor_is_in_tray_bounds)
+        })
 }
 
 fn build_windows_app_icon(cx: &App) -> gpui_tray::Result<Icon> {

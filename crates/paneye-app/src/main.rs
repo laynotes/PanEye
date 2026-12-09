@@ -28,6 +28,8 @@ use chrono::Utc;
 #[cfg(target_os = "macos")]
 use gpui_kit::ActivationPolicy;
 use gpui_kit::{App, AppContext, AssetSource, QuitMode, Result as GpuiResult, SharedString};
+#[cfg(target_os = "windows")]
+use paneye_core::{TaskbarMultiPick, TaskbarSourceMode};
 use paneye_core::{
     AppSettings, CoreState, DisplayMode, KlinePeriod, TradingCalendar, display_code, fmt_pct,
     fmt_price, format_menubar,
@@ -39,7 +41,11 @@ use paneye_store::{
 use tokio::sync::oneshot;
 
 #[cfg(target_os = "macos")]
-use crate::{macos::status_bar::MacStatusEvent, state::PanelRoute};
+use crate::macos::status_bar::MacStatusEvent;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::state::PanelRoute;
+#[cfg(target_os = "windows")]
+use crate::{state::TaskbarGlobal, windows::taskbar::TaskbarEvent};
 use crate::{
     state::{AppModel, AppModelGlobal, TrayGlobal},
     tray_controller::TrayController,
@@ -252,7 +258,23 @@ fn spawn_menubar_monitor(cx: &mut App) {
             cx.update(|cx| {
                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
                 let need_sync = model_entity.update(cx, |m, cx| {
-                    if m.core.settings.display_mode.normalize_for_menubar() == DisplayMode::Rotate {
+                    let should_rotate = m.core.settings.display_mode.normalize_for_menubar()
+                        == DisplayMode::Rotate
+                        || {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let s = &m.core.settings;
+                                s.taskbar_enabled
+                                    && s.taskbar_source_mode == TaskbarSourceMode::MultiStock
+                                    && s.taskbar_multi_pick == TaskbarMultiPick::WatchlistOrder
+                                    && s.taskbar_multi_rotate
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                false
+                            }
+                        };
+                    if should_rotate {
                         let interval = m.core.settings.rotate_interval_secs.max(2);
                         if ticks.is_multiple_of(interval) {
                             m.rotate_index = m.rotate_index.wrapping_add(1);
@@ -430,6 +452,92 @@ fn main() {
             cx.set_global(TrayGlobal {
                 controller: Rc::new(RefCell::new(controller)),
             });
+
+            #[cfg(target_os = "windows")]
+            {
+                let (tb_tx, mut tb_rx) = tokio::sync::mpsc::unbounded_channel();
+                cx.spawn(async move |cx| {
+                    while let Some(event) = tb_rx.recv().await {
+                        cx.update(|cx| match event {
+                            TaskbarEvent::TogglePanel(rect) => {
+                                if let Some(anchor) =
+                                    windows::screen_rect_to_logical_bounds(rect, cx)
+                                {
+                                    window_manager::toggle_panel_from_anchor(anchor, cx);
+                                } else {
+                                    window_manager::toggle_panel_from_tray(cx);
+                                }
+                            }
+                            TaskbarEvent::OpenMainWindow => {
+                                window_manager::open_main_window(cx);
+                            }
+                            TaskbarEvent::RefreshQuotes => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.refresh_now(cx);
+                                    if m.main_window.is_some()
+                                        && let Some(sym) = m.main_active_symbol.clone()
+                                    {
+                                        let period = m.main_chart_period;
+                                        m.load_chart_for(sym.clone(), period, true, cx);
+                                        m.load_trades_for(sym, true, cx);
+                                    }
+                                });
+                            }
+                            TaskbarEvent::ToggleTaskbar => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    let next = !m.core.settings.taskbar_enabled;
+                                    m.set_taskbar_enabled(next, cx);
+                                });
+                                AppModel::sync_taskbar(cx);
+                                AppModel::refresh_tray_menu(cx);
+                            }
+                            TaskbarEvent::SwitchAlign(align) => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.set_taskbar_align(align, cx);
+                                });
+                                AppModel::sync_taskbar(cx);
+                            }
+                            TaskbarEvent::ToggleFloatingBar => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    let next = !m.core.settings.floating_pill_enabled;
+                                    m.set_floating_pill_enabled(next, cx);
+                                });
+                                window_manager::sync_floating_pill(cx);
+                                AppModel::refresh_tray_menu(cx);
+                            }
+                            TaskbarEvent::ResetFloatingBarPos => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.set_floating_pill_enabled(true, cx);
+                                });
+                                window_manager::reset_floating_pill_position(cx);
+                                AppModel::refresh_tray_menu(cx);
+                            }
+                            TaskbarEvent::OpenSettings => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.v2_notice = None;
+                                    m.route = PanelRoute::Settings;
+                                    cx.notify();
+                                });
+                                window_manager::open_panel_from_tray(cx);
+                            }
+                            TaskbarEvent::QuitApp => {
+                                AppModel::quit_app(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+                cx.set_global(TaskbarGlobal {
+                    widget: Rc::new(RefCell::new(None)),
+                    event_tx: tb_tx,
+                });
+            }
 
             AppModel::sync_tray(cx);
             #[cfg(target_os = "windows")]

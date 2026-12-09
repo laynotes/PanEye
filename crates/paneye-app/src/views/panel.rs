@@ -84,7 +84,7 @@ impl PanelView {
             } else if this.has_been_active {
                 #[cfg(target_os = "windows")]
                 if !crate::windows::tray::is_secondary_button_down()
-                    && let Some(bounds) = crate::windows::tray::tray_icon_bounds_under_cursor()
+                    && let Some(bounds) = crate::windows::tray::toggle_anchor_bounds_under_cursor()
                 {
                     // Explorer takes focus on press and delivers activation on release. The
                     // GPUI blur observer can run after either, so a released button also qualifies.

@@ -1,11 +1,12 @@
 #![cfg(target_os = "windows")]
 
+pub mod taskbar;
 pub mod tray;
 
-use gpui_kit::{App, DisplayId, Window};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -92,10 +93,7 @@ pub fn start_window_drag(window: &Window) {
     }
 }
 
-pub fn cursor_position_logical(cx: &App) -> Option<(f32, f32, Option<DisplayId>)> {
-    let mut pt = POINT::default();
-    unsafe { GetCursorPos(&mut pt) }.ok()?;
-
+fn screen_point_to_logical(pt: POINT, cx: &App) -> Option<(f32, f32, f32, Option<DisplayId>)> {
     let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -140,5 +138,23 @@ pub fn cursor_position_logical(cx: &App) -> Option<(f32, f32, Option<DisplayId>)
 
     let gx = f32::from(matched.bounds().left()) + rel_x;
     let gy = f32::from(matched.bounds().top()) + rel_y;
-    Some((gx, gy, Some(matched.id())))
+    Some((gx, gy, scale, Some(matched.id())))
+}
+
+pub fn cursor_position_logical(cx: &App) -> Option<(f32, f32, Option<DisplayId>)> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+    let (gx, gy, _, id) = screen_point_to_logical(pt, cx)?;
+    Some((gx, gy, id))
+}
+
+pub fn screen_rect_to_logical_bounds(rect: RECT, cx: &App) -> Option<Bounds<Pixels>> {
+    let pt = POINT {
+        x: rect.left,
+        y: rect.top,
+    };
+    let (gx, gy, scale, _) = screen_point_to_logical(pt, cx)?;
+    let w = ((rect.right - rect.left).max(1) as f32) / scale;
+    let h = ((rect.bottom - rect.top).max(1) as f32) / scale;
+    Some(Bounds::new(point(px(gx), px(gy)), size(px(w), px(h))))
 }

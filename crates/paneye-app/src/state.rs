@@ -71,6 +71,25 @@ pub struct TrayGlobal {
 
 impl Global for TrayGlobal {}
 
+#[cfg(target_os = "windows")]
+pub struct TaskbarGlobal {
+    pub widget: Rc<RefCell<Option<crate::windows::taskbar::TaskbarWidget>>>,
+    pub event_tx: tokio::sync::mpsc::UnboundedSender<crate::windows::taskbar::TaskbarEvent>,
+}
+
+#[cfg(target_os = "windows")]
+impl Global for TaskbarGlobal {}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarField {
+    Name,
+    Price,
+    Pct,
+    Chg,
+    Arrow,
+}
+
 pub struct AppModelGlobal {
     pub model: Entity<AppModel>,
 }
@@ -259,6 +278,59 @@ impl AppModel {
             let controller = cx.global::<TrayGlobal>().controller.clone();
             controller.borrow_mut().sync_summary(&summary, cx);
         }
+        Self::sync_taskbar(cx);
+    }
+
+    pub fn sync_taskbar(cx: &mut App) {
+        #[cfg(target_os = "windows")]
+        {
+            if !cx.has_global::<TaskbarGlobal>() {
+                return;
+            }
+            let (enabled, render, config, pill_enabled) = {
+                let model = cx.global::<AppModelGlobal>().model.read(cx);
+                let s = &model.core.settings;
+                (
+                    s.taskbar_enabled,
+                    paneye_core::format_taskbar(&model.core, model.rotate_index),
+                    crate::windows::taskbar::TaskbarVisualConfig {
+                        font_scale: s.taskbar_font_scale,
+                        color_style: s.taskbar_color_style,
+                        align: s.taskbar_align,
+                        offset_px: s.taskbar_offset_px,
+                    },
+                    s.floating_pill_enabled,
+                )
+            };
+            let tg = cx.global::<TaskbarGlobal>();
+            let widget_rc = tg.widget.clone();
+            let event_tx = tg.event_tx.clone();
+            let mut slot = widget_rc.borrow_mut();
+            if !enabled {
+                if let Some(mut w) = slot.take() {
+                    w.close();
+                }
+                return;
+            }
+            match slot.as_mut() {
+                Some(w) => w.sync(render, config, pill_enabled),
+                None => match crate::windows::taskbar::TaskbarWidget::new(
+                    render,
+                    config,
+                    pill_enabled,
+                    event_tx,
+                ) {
+                    Ok(w) => *slot = Some(w),
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to create Windows taskbar widget");
+                    }
+                },
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = cx;
+        }
     }
 
     pub fn reset_menubar_position(cx: &mut App) {
@@ -296,6 +368,13 @@ impl AppModel {
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
             controller.borrow_mut().close(cx);
+        }
+        #[cfg(target_os = "windows")]
+        if cx.has_global::<TaskbarGlobal>() {
+            let widget_rc = cx.global::<TaskbarGlobal>().widget.clone();
+            if let Some(mut w) = widget_rc.borrow_mut().take() {
+                w.close();
+            }
         }
         cx.quit();
     }
@@ -722,8 +801,20 @@ impl AppModel {
 
     pub fn remove_stock(&mut self, symbol: &str, cx: &mut Context<Self>) {
         if self.core.remove_watchlist_item(symbol) {
+            let mut settings_dirty = false;
             if self.core.settings.locked_symbol.as_deref() == Some(symbol) {
                 self.core.settings.locked_symbol = None;
+                settings_dirty = true;
+            }
+            let before_pinned = self.core.settings.taskbar_pinned_symbols.len();
+            self.core
+                .settings
+                .taskbar_pinned_symbols
+                .retain(|s| s != symbol);
+            if self.core.settings.taskbar_pinned_symbols.len() != before_pinned {
+                settings_dirty = true;
+            }
+            if settings_dirty {
                 let _ = save_settings(&self.paths, &self.core.settings);
             }
             if let Err(err) = save_watchlist(&self.paths, &self.core.watchlist) {
@@ -936,6 +1027,166 @@ impl AppModel {
             return;
         }
         self.core.settings.floating_pill_pos = pos;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.core.settings.taskbar_enabled = enabled;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_source_mode(
+        &mut self,
+        mode: paneye_core::TaskbarSourceMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_source_mode = mode;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_slot_count(&mut self, count: u8, cx: &mut Context<Self>) {
+        self.core.settings.taskbar_slot_count = count.clamp(2, 4);
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_multi_pick(
+        &mut self,
+        pick: paneye_core::TaskbarMultiPick,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_multi_pick = pick;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_multi_rotate(&mut self, rotate: bool, cx: &mut Context<Self>) {
+        self.core.settings.taskbar_multi_rotate = rotate;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn toggle_taskbar_pinned_symbol(&mut self, symbol: String, cx: &mut Context<Self>) {
+        let limit = (self.core.settings.taskbar_slot_count as usize).clamp(2, 4);
+        let pinned = &mut self.core.settings.taskbar_pinned_symbols;
+        if let Some(pos) = pinned.iter().position(|s| s == &symbol) {
+            pinned.remove(pos);
+        } else {
+            while pinned.len() >= limit {
+                pinned.remove(0);
+            }
+            pinned.push(symbol);
+        }
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_layout(
+        &mut self,
+        layout: paneye_core::TaskbarLayout,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_layout = layout;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_font_scale(
+        &mut self,
+        scale: paneye_core::TaskbarFontScale,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_font_scale = scale;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_color_style(
+        &mut self,
+        style: paneye_core::TaskbarColorStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_color_style = style;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_name_style(
+        &mut self,
+        style: paneye_core::TaskbarNameStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.core.settings.taskbar_name_style = style;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn toggle_taskbar_field(&mut self, field: TaskbarField, cx: &mut Context<Self>) {
+        let current = match field {
+            TaskbarField::Name => self.core.settings.taskbar_show_name,
+            TaskbarField::Price => self.core.settings.taskbar_show_price,
+            TaskbarField::Pct => self.core.settings.taskbar_show_pct,
+            TaskbarField::Chg => self.core.settings.taskbar_show_chg,
+            TaskbarField::Arrow => self.core.settings.taskbar_show_arrow,
+        };
+        if current && self.core.settings.taskbar_enabled_field_count() <= 1 {
+            return;
+        }
+        let target = match field {
+            TaskbarField::Name => &mut self.core.settings.taskbar_show_name,
+            TaskbarField::Price => &mut self.core.settings.taskbar_show_price,
+            TaskbarField::Pct => &mut self.core.settings.taskbar_show_pct,
+            TaskbarField::Chg => &mut self.core.settings.taskbar_show_chg,
+            TaskbarField::Arrow => &mut self.core.settings.taskbar_show_arrow,
+        };
+        *target = !current;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_taskbar_align(
+        &mut self,
+        align: paneye_core::TaskbarAlign,
+        cx: &mut Context<Self>,
+    ) {
+        if self.core.settings.taskbar_align == align {
+            return;
+        }
+        self.core.settings.taskbar_align = align;
+        self.core.settings.taskbar_offset_px = 0;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn nudge_taskbar_offset_px(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.core.settings.taskbar_offset_px =
+            (self.core.settings.taskbar_offset_px + delta).clamp(-600, 600);
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn reset_taskbar_offset_px(&mut self, cx: &mut Context<Self>) {
+        if self.core.settings.taskbar_offset_px == 0 {
+            return;
+        }
+        self.core.settings.taskbar_offset_px = 0;
         let _ = save_settings(&self.paths, &self.core.settings);
         cx.notify();
     }

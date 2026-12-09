@@ -3,8 +3,15 @@ use gpui_kit::{
     component::{Icon, IconName},
     div, prelude::*, px,
 };
+#[cfg(target_os = "windows")]
+use paneye_core::{
+    TaskbarAlign, TaskbarColorStyle, TaskbarFontScale, TaskbarLayout, TaskbarMultiPick,
+    TaskbarNameStyle, TaskbarSourceMode,
+};
 use paneye_core::{DisplayMode, SortMode, Source, ThemePreference, fmt_minute_of_day, short_name};
 
+#[cfg(target_os = "windows")]
+use crate::state::TaskbarField;
 use crate::{
     state::{AppModel, PanelRoute},
     theme::{Palette, sync_gpui_theme},
@@ -54,7 +61,7 @@ pub fn render_settings_view(
     let mode_title = if cfg!(target_os = "macos") {
         "菜单栏显示模式"
     } else if cfg!(target_os = "windows") {
-        "悬浮条显示模式"
+        "看盘显示模式"
     } else {
         "状态栏显示模式"
     };
@@ -98,6 +105,338 @@ pub fn render_settings_view(
                         .child("默认靠右并记住位置，支持按住 ⌘ 拖动调整"),
                 ),
         );
+    }
+
+    // Windows taskbar stock display controls
+    #[cfg(target_os = "windows")]
+    {
+        let m_tb_toggle = model_entity.clone();
+        let mut taskbar_section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child("任务栏看盘（Win11 嵌入）"),
+                    )
+                    .child(pill_btn(
+                        "toggle-taskbar-enabled",
+                        if settings.taskbar_enabled {
+                            "已开启"
+                        } else {
+                            "未开启"
+                        },
+                        settings.taskbar_enabled,
+                        palette,
+                        move |_, _, cx| {
+                            let next = !settings.taskbar_enabled;
+                            m_tb_toggle.update(cx, |m, cx| m.set_taskbar_enabled(next, cx));
+                            cx.defer(|cx| {
+                                AppModel::sync_taskbar(cx);
+                                AppModel::refresh_tray_menu(cx);
+                            });
+                        },
+                    )),
+            );
+
+        if settings.taskbar_enabled {
+            let source_pills: Vec<AnyElement> = TaskbarSourceMode::ALL
+                .iter()
+                .map(|&mode| {
+                    let m = model_entity.clone();
+                    pill_btn(
+                        format!("tb-src-{}", mode.label_zh()),
+                        mode.label_zh(),
+                        settings.taskbar_source_mode == mode,
+                        palette,
+                        move |_, _, cx| {
+                            m.update(cx, |m, cx| m.set_taskbar_source_mode(mode, cx));
+                            cx.defer(AppModel::sync_taskbar);
+                        },
+                    )
+                })
+                .collect();
+
+            let mut card = div()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(palette.chart_bg)
+                .border_1()
+                .border_color(palette.divider)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(section("数据来源", source_pills, palette));
+
+            if settings.taskbar_source_mode == TaskbarSourceMode::MultiStock {
+                let slot_pills: Vec<AnyElement> = [2_u8, 3_u8, 4_u8]
+                    .iter()
+                    .map(|&cnt| {
+                        let m = model_entity.clone();
+                        pill_btn(
+                            format!("tb-slots-{cnt}"),
+                            format!("{cnt}只"),
+                            settings.taskbar_slot_count == cnt,
+                            palette,
+                            move |_, _, cx| {
+                                m.update(cx, |m, cx| m.set_taskbar_slot_count(cnt, cx));
+                                cx.defer(AppModel::sync_taskbar);
+                            },
+                        )
+                    })
+                    .collect();
+                card = card.child(section("同屏数量", slot_pills, palette));
+
+                let pick_pills: Vec<AnyElement> = TaskbarMultiPick::ALL
+                    .iter()
+                    .map(|&pick| {
+                        let m = model_entity.clone();
+                        pill_btn(
+                            format!("tb-pick-{}", pick.label_zh()),
+                            pick.label_zh(),
+                            settings.taskbar_multi_pick == pick,
+                            palette,
+                            move |_, _, cx| {
+                                m.update(cx, |m, cx| m.set_taskbar_multi_pick(pick, cx));
+                                cx.defer(AppModel::sync_taskbar);
+                            },
+                        )
+                    })
+                    .collect();
+                card = card.child(section("选股方式", pick_pills, palette));
+
+                if settings.taskbar_multi_pick == TaskbarMultiPick::WatchlistOrder {
+                    let m_rot = model_entity.clone();
+                    card = card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(palette.dim)
+                                    .child("分页轮播"),
+                            )
+                            .child(pill_btn(
+                                "tb-multi-rotate",
+                                if settings.taskbar_multi_rotate {
+                                    "已开启"
+                                } else {
+                                    "未开启"
+                                },
+                                settings.taskbar_multi_rotate,
+                                palette,
+                                move |_, _, cx| {
+                                    let next = !settings.taskbar_multi_rotate;
+                                    m_rot.update(cx, |m, cx| m.set_taskbar_multi_rotate(next, cx));
+                                    cx.defer(AppModel::sync_taskbar);
+                                },
+                            )),
+                    );
+                } else if !watchlist.is_empty() {
+                    let pin_pills: Vec<AnyElement> = watchlist
+                        .iter()
+                        .map(|item| {
+                            let sym = item.symbol.clone();
+                            let active = settings.taskbar_pinned_symbols.contains(&sym);
+                            let m = model_entity.clone();
+                            pill_btn(
+                                format!("tb-pin-{sym}"),
+                                short_name(&item.name),
+                                active,
+                                palette,
+                                move |_, _, cx| {
+                                    m.update(cx, |m, cx| {
+                                        m.toggle_taskbar_pinned_symbol(sym.clone(), cx);
+                                    });
+                                    cx.defer(AppModel::sync_taskbar);
+                                },
+                            )
+                        })
+                        .collect();
+                    card = card.child(section("指定自选股", pin_pills, palette));
+                }
+            }
+
+            let field_pills: Vec<AnyElement> = [
+                (TaskbarField::Name, "名称/代码", settings.taskbar_show_name),
+                (TaskbarField::Price, "最新价", settings.taskbar_show_price),
+                (TaskbarField::Pct, "涨跌幅%", settings.taskbar_show_pct),
+                (TaskbarField::Chg, "涨跌额", settings.taskbar_show_chg),
+                (TaskbarField::Arrow, "箭头 ▲/▼", settings.taskbar_show_arrow),
+            ]
+            .into_iter()
+            .map(|(field, label, active)| {
+                let m = model_entity.clone();
+                pill_btn(
+                    format!("tb-field-{label}"),
+                    label,
+                    active,
+                    palette,
+                    move |_, _, cx| {
+                        m.update(cx, |m, cx| m.toggle_taskbar_field(field, cx));
+                        cx.defer(AppModel::sync_taskbar);
+                    },
+                )
+            })
+            .collect();
+            card = card.child(section("展示内容", field_pills, palette));
+
+            if settings.taskbar_show_name {
+                let name_pills: Vec<AnyElement> = TaskbarNameStyle::ALL
+                    .iter()
+                    .map(|&ns| {
+                        let m = model_entity.clone();
+                        pill_btn(
+                            format!("tb-name-{}", ns.label_zh()),
+                            ns.label_zh(),
+                            settings.taskbar_name_style == ns,
+                            palette,
+                            move |_, _, cx| {
+                                m.update(cx, |m, cx| m.set_taskbar_name_style(ns, cx));
+                                cx.defer(AppModel::sync_taskbar);
+                            },
+                        )
+                    })
+                    .collect();
+                card = card.child(section("名称形式", name_pills, palette));
+            }
+
+            let layout_pills: Vec<AnyElement> = TaskbarLayout::ALL
+                .iter()
+                .map(|&layout| {
+                    let m = model_entity.clone();
+                    pill_btn(
+                        format!("tb-layout-{}", layout.label_zh()),
+                        layout.label_zh(),
+                        settings.taskbar_layout == layout,
+                        palette,
+                        move |_, _, cx| {
+                            m.update(cx, |m, cx| m.set_taskbar_layout(layout, cx));
+                            cx.defer(AppModel::sync_taskbar);
+                        },
+                    )
+                })
+                .collect();
+            card = card.child(section("排版布局", layout_pills, palette));
+
+            let font_pills: Vec<AnyElement> = TaskbarFontScale::ALL
+                .iter()
+                .map(|&scale| {
+                    let m = model_entity.clone();
+                    pill_btn(
+                        format!("tb-font-{}", scale.label_zh()),
+                        scale.label_zh(),
+                        settings.taskbar_font_scale == scale,
+                        palette,
+                        move |_, _, cx| {
+                            m.update(cx, |m, cx| m.set_taskbar_font_scale(scale, cx));
+                            cx.defer(AppModel::sync_taskbar);
+                        },
+                    )
+                })
+                .collect();
+            card = card.child(section("字号", font_pills, palette));
+
+            let color_pills: Vec<AnyElement> = TaskbarColorStyle::ALL
+                .iter()
+                .map(|&style| {
+                    let m = model_entity.clone();
+                    pill_btn(
+                        format!("tb-color-{}", style.label_zh()),
+                        style.label_zh(),
+                        settings.taskbar_color_style == style,
+                        palette,
+                        move |_, _, cx| {
+                            m.update(cx, |m, cx| m.set_taskbar_color_style(style, cx));
+                            cx.defer(AppModel::sync_taskbar);
+                        },
+                    )
+                })
+                .collect();
+            card = card.child(section("配色", color_pills, palette));
+
+            let align_pills: Vec<AnyElement> = TaskbarAlign::ALL
+                .iter()
+                .map(|&align| {
+                    let m = model_entity.clone();
+                    pill_btn(
+                        format!("tb-align-{}", align.label_zh()),
+                        align.label_zh(),
+                        settings.taskbar_align == align,
+                        palette,
+                        move |_, _, cx| {
+                            m.update(cx, |m, cx| m.set_taskbar_align(align, cx));
+                            cx.defer(AppModel::sync_taskbar);
+                        },
+                    )
+                })
+                .collect();
+            card = card.child(section("停靠位置", align_pills, palette));
+
+            let make_offset_btn = |delta: i32| {
+                let m = model_entity.clone();
+                let label = if delta > 0 {
+                    format!("+{delta}")
+                } else {
+                    delta.to_string()
+                };
+                pill_btn(
+                    format!("tb-off-{delta}"),
+                    label,
+                    false,
+                    palette,
+                    move |_, _, cx| {
+                        m.update(cx, |m, cx| m.nudge_taskbar_offset_px(delta, cx));
+                        cx.defer(AppModel::sync_taskbar);
+                    },
+                )
+            };
+            let m_reset = model_entity.clone();
+            let offset_row = vec![
+                make_offset_btn(-24),
+                make_offset_btn(-8),
+                pill_btn(
+                    "tb-off-reset",
+                    format!("归零 ({}px)", settings.taskbar_offset_px),
+                    settings.taskbar_offset_px == 0,
+                    palette,
+                    move |_, _, cx| {
+                        m_reset.update(cx, |m, cx| m.reset_taskbar_offset_px(cx));
+                        cx.defer(AppModel::sync_taskbar);
+                    },
+                ),
+                make_offset_btn(8),
+                make_offset_btn(24),
+            ];
+
+            card = card
+                .child(section("水平偏移", offset_row, palette))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(palette.dim2)
+                        .child("自动：任务栏居中时靠左空位（自动避让小组件），左对齐时靠托盘左侧"),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(palette.dim2)
+                        .child("单击展开看板 · 双击开主窗口 · 右键菜单"),
+                );
+
+            taskbar_section = taskbar_section.child(card);
+        }
+        content = content.child(taskbar_section);
     }
 
     // Windows desktop floating mini bar controls
@@ -490,6 +829,7 @@ pub fn render_settings_view(
                 palette,
                 move |_, _, cx| {
                     m_clone.update(cx, |m, cx| m.set_sort_mode(sort, cx));
+                    AppModel::sync_tray(cx);
                 },
             )
         })
