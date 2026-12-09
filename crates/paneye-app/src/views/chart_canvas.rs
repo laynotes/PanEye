@@ -5,7 +5,7 @@ use gpui_kit::{
     Styled, Window, base::plot::scale::{Scale, ScaleLinear}, canvas, div, fill, outline, point,
     prelude::*, px, size,
 };
-use paneye_core::{Candle, ChartData, Market, MinutePoint, fmt_price};
+use paneye_core::{Candle, ChartData, KlinePeriod, Market, MinutePoint, fmt_price, fmt_price_commas};
 
 use crate::theme::{Palette, with_alpha};
 
@@ -14,6 +14,47 @@ const PAD_L: f32 = 4.0;
 const PAD_R: f32 = 48.0;
 const PAD_T: f32 = 8.0;
 const PAD_B: f32 = 8.0;
+
+const DESK_PAD_L: f32 = 12.0;
+const DESK_PAD_R: f32 = 68.0;
+const DESK_PAD_T: f32 = 28.0;
+const DESK_PAD_B: f32 = 22.0;
+
+#[derive(Debug, Clone)]
+pub struct DesktopChartOptions {
+    pub show_ma: bool,
+    pub show_vol: bool,
+    pub show_crosshair: bool,
+    pub hover_pos: Option<Point<Pixels>>,
+    pub bounds_sink: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChartPaintLayout {
+    ox: f32,
+    oy: f32,
+    pad_l: f32,
+    pad_t: f32,
+    plot_w: f32,
+    main_h: f32,
+    vol_h: f32,
+    vol_top: f32,
+    show_ma: bool,
+    show_vol: bool,
+    filled_up_candles: bool,
+}
+
+fn desktop_vertical_split(total_h: f32, show_vol: bool) -> (f32, f32, f32) {
+    let plot_h = (total_h - DESK_PAD_T - DESK_PAD_B).max(40.0);
+    if show_vol {
+        let vol_h = (plot_h * 0.20).clamp(24.0, 140.0);
+        let main_h = (plot_h - vol_h - 16.0).max(40.0);
+        let vol_top = DESK_PAD_T + main_h + 16.0;
+        (main_h, vol_h, vol_top)
+    } else {
+        (plot_h, 0.0, DESK_PAD_T + plot_h)
+    }
+}
 
 pub fn render_sparkline(
     points: &[f64],
@@ -95,7 +136,7 @@ pub fn compute_chart_summary(
                 return None;
             }
             let (lo, hi) = minute_bounds(points, *prev_close);
-            let tooltip = compute_hover_rel_x(bounds, hover_pos, plot_w).map(|rel_x| {
+            let tooltip = compute_hover_rel_x(bounds, hover_pos, PAD_L, plot_w).map(|rel_x| {
                 let n = points.len();
                 let idx = if n <= 1 {
                     0
@@ -122,7 +163,7 @@ pub fn compute_chart_summary(
                 return None;
             }
             let (lo, hi) = candle_bounds(candles);
-            let tooltip = compute_hover_rel_x(bounds, hover_pos, plot_w).map(|rel_x| {
+            let tooltip = compute_hover_rel_x(bounds, hover_pos, PAD_L, plot_w).map(|rel_x| {
                 let n = candles.len();
                 let step = plot_w / n as f32;
                 let idx = (((rel_x - PAD_L) / step) - 0.5)
@@ -177,39 +218,35 @@ pub fn render_chart_canvas(
             let main_h = plot_h * 0.72;
             let vol_h = plot_h * 0.22;
             let vol_top = PAD_T + main_h + plot_h * 0.06;
+            let layout = ChartPaintLayout {
+                ox,
+                oy,
+                pad_l: PAD_L,
+                pad_t: PAD_T,
+                plot_w,
+                main_h,
+                vol_h,
+                vol_top,
+                show_ma: true,
+                show_vol: true,
+                filled_up_candles: false,
+            };
 
             match &data {
                 ChartData::Minute { prev_close, points } => {
-                    paint_minute(
-                        points,
-                        *prev_close,
-                        current_price,
-                        ox,
-                        oy,
-                        plot_w,
-                        main_h,
-                        vol_h,
-                        vol_top,
-                        palette,
-                        window,
-                    );
+                    paint_minute(points, *prev_close, current_price, layout, palette, window);
                 }
                 ChartData::Candles(candles) => {
-                    paint_candles(
-                        candles,
-                        ox,
-                        oy,
-                        plot_w,
-                        main_h,
-                        vol_h,
-                        vol_top,
-                        palette,
-                        window,
-                    );
+                    let slice = if candles.len() > 48 {
+                        &candles[candles.len() - 48..]
+                    } else {
+                        candles.as_slice()
+                    };
+                    paint_candles(slice, layout, palette, window);
                 }
             }
 
-            if let Some(rel_x) = compute_hover_rel_x(Some(bounds), hover_pos, plot_w) {
+            if let Some(rel_x) = compute_hover_rel_x(Some(bounds), hover_pos, PAD_L, plot_w) {
                 let x = ox + rel_x;
                 let mut cross = PathBuilder::stroke(px(1.0)).dash_array(&[px(2.0), px(2.0)]);
                 cross.move_to(point(px(x), px(oy + PAD_T)));
@@ -225,6 +262,316 @@ pub fn render_chart_canvas(
     .into_any_element()
 }
 
+pub fn render_desktop_chart_with_overlays(
+    data: ChartData,
+    market: Market,
+    period: KlinePeriod,
+    current_price: f64,
+    palette: Palette,
+    opts: DesktopChartOptions,
+    on_resize: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let hover_pos = opts.hover_pos;
+    let bounds_sink = opts.bounds_sink;
+    let bounds = bounds_sink.get();
+    let total_w = bounds.map(|b| f32::from(b.size.width)).unwrap_or(680.0);
+    let total_h = bounds.map(|b| f32::from(b.size.height)).unwrap_or(420.0);
+    let desk_plot_w = (total_w - DESK_PAD_L - DESK_PAD_R).max(40.0);
+    let (main_h, _, vol_top) = desktop_vertical_split(total_h, opts.show_vol);
+
+    let (y_labels, legend_items, left_axis_label, right_axis_label, tooltip) = match &data {
+        ChartData::Minute { prev_close, points } => {
+            let (lo, hi) = if points.is_empty() {
+                (current_price * 0.99, current_price * 1.01)
+            } else {
+                minute_bounds(points, *prev_close)
+            };
+            let labels = (0..=5)
+                .map(|i| {
+                    let val = hi - (hi - lo) * (i as f64 / 5.0);
+                    fmt_price_commas(val, market)
+                })
+                .collect::<Vec<_>>();
+            let latest = points.last().map(|p| p.price).unwrap_or(current_price);
+            let leg = vec![
+                ("分时".to_string(), palette.dim),
+                (
+                    format!("最新 {}", fmt_price_commas(latest, market)),
+                    if latest >= *prev_close {
+                        palette.up
+                    } else {
+                        palette.down
+                    },
+                ),
+                (
+                    format!("昨收 {}", fmt_price_commas(*prev_close, market)),
+                    palette.dim,
+                ),
+            ];
+            let tip = if opts.show_crosshair && !points.is_empty() {
+                compute_hover_rel_x(bounds, hover_pos, DESK_PAD_L, desk_plot_w).map(|rel_x| {
+                    let n = points.len();
+                    let idx = if n <= 1 {
+                        0
+                    } else {
+                        (((rel_x - DESK_PAD_L) / desk_plot_w) * (n - 1) as f32)
+                            .round()
+                            .clamp(0.0, (n - 1) as f32) as usize
+                    };
+                    let pt = &points[idx];
+                    (rel_x, format!("{}  {}", pt.time, fmt_price_commas(pt.price, market)))
+                })
+            } else {
+                None
+            };
+            (labels, leg, "09:30".to_string(), "15:00".to_string(), tip)
+        }
+        ChartData::Candles(candles) => {
+            let (lo, hi) = if candles.is_empty() {
+                (0.0, 1.0)
+            } else {
+                candle_bounds(candles)
+            };
+            let labels = (0..=5)
+                .map(|i| {
+                    let val = hi - (hi - lo) * (i as f64 / 5.0);
+                    fmt_price_commas(val, market)
+                })
+                .collect::<Vec<_>>();
+            let leg = if opts.show_ma {
+                let last_ma = |p: usize| -> Option<f64> {
+                    if candles.len() < p {
+                        return None;
+                    }
+                    let slice = &candles[candles.len() - p..];
+                    Some(slice.iter().map(|c| c.close).sum::<f64>() / p as f64)
+                };
+                let fmt_ma = |name: &str, p: usize| -> String {
+                    match last_ma(p) {
+                        Some(v) => format!("{name} {}", fmt_price_commas(v, market)),
+                        None => name.to_string(),
+                    }
+                };
+                vec![
+                    (fmt_ma("MA5", 5), palette.ma5),
+                    (fmt_ma("MA10", 10), palette.ma10),
+                    (fmt_ma("MA20", 20), palette.ma20),
+                ]
+            } else {
+                Vec::new()
+            };
+            let span_label = match period {
+                KlinePeriod::Min5 => format!("近{}根5分", candles.len()),
+                KlinePeriod::Day => format!("近{}日", candles.len()),
+                KlinePeriod::Week => format!("近{}周", candles.len()),
+                KlinePeriod::Month => format!("近{}月", candles.len()),
+                KlinePeriod::Minute => "分时".to_string(),
+            };
+            let tip = if opts.show_crosshair && !candles.is_empty() {
+                compute_hover_rel_x(bounds, hover_pos, DESK_PAD_L, desk_plot_w).map(|rel_x| {
+                    let n = candles.len();
+                    let step = desk_plot_w / n as f32;
+                    let idx = (((rel_x - DESK_PAD_L) / step) - 0.5)
+                        .round()
+                        .clamp(0.0, (n - 1) as f32) as usize;
+                    let c = &candles[idx];
+                    (
+                        rel_x,
+                        format!(
+                            "{} 开{} 高{} 低{} 收{}",
+                            short_candle_time(&c.time),
+                            fmt_price(c.open, market),
+                            fmt_price(c.high, market),
+                            fmt_price(c.low, market),
+                            fmt_price(c.close, market),
+                        ),
+                    )
+                })
+            } else {
+                None
+            };
+            (labels, leg, span_label, "最新".to_string(), tip)
+        }
+    };
+
+    let data_for_canvas = data.clone();
+    let bounds_for_canvas = bounds_sink.clone();
+    let canvas_el = canvas(
+        move |b, window, cx| {
+            let prev = bounds_for_canvas.get().map(|old| old.size);
+            bounds_for_canvas.set(Some(b));
+            if prev != Some(b.size) {
+                on_resize(window, cx);
+            }
+            b
+        },
+        move |b, _, window, _cx| {
+            let w: f32 = b.size.width.into();
+            let h: f32 = b.size.height.into();
+            if w <= DESK_PAD_L + DESK_PAD_R + 20.0 || h <= DESK_PAD_T + DESK_PAD_B + 40.0 {
+                return;
+            }
+            let ox: f32 = b.origin.x.into();
+            let oy: f32 = b.origin.y.into();
+            let plot_w = w - DESK_PAD_L - DESK_PAD_R;
+            let (m_h, v_h, v_top) = desktop_vertical_split(h, opts.show_vol);
+
+            // 5 horizontal background gridlines
+            for i in 0..=5 {
+                let y = oy + DESK_PAD_T + m_h * (i as f32 / 5.0);
+                let mut grid = PathBuilder::stroke(px(1.0));
+                grid.move_to(point(px(ox + DESK_PAD_L), px(y)));
+                grid.line_to(point(px(ox + DESK_PAD_L + plot_w), px(y)));
+                if let Ok(path) = grid.build() {
+                    window.paint_path(path, palette.desktop_grid);
+                }
+            }
+
+            let layout = ChartPaintLayout {
+                ox,
+                oy,
+                pad_l: DESK_PAD_L,
+                pad_t: DESK_PAD_T,
+                plot_w,
+                main_h: m_h,
+                vol_h: v_h,
+                vol_top: v_top,
+                show_ma: opts.show_ma,
+                show_vol: opts.show_vol,
+                filled_up_candles: true,
+            };
+
+            match &data_for_canvas {
+                ChartData::Minute { prev_close, points } => {
+                    paint_minute(points, *prev_close, current_price, layout, palette, window);
+                }
+                ChartData::Candles(candles) => {
+                    paint_candles(candles, layout, palette, window);
+                }
+            }
+
+            if opts.show_crosshair
+                && let Some(rel_x) = compute_hover_rel_x(Some(b), hover_pos, DESK_PAD_L, plot_w)
+            {
+                let x = ox + rel_x;
+                let mut v_cross = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)]);
+                v_cross.move_to(point(px(x), px(oy + DESK_PAD_T)));
+                v_cross.line_to(point(px(x), px(oy + DESK_PAD_T + m_h)));
+                if let Ok(path) = v_cross.build() {
+                    window.paint_path(path, palette.crosshair);
+                }
+                if let Some(pos) = hover_pos {
+                    let mouse_y: f32 = pos.y.into();
+                    let clamped_y = mouse_y.clamp(oy + DESK_PAD_T, oy + DESK_PAD_T + m_h);
+                    let mut h_cross = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)]);
+                    h_cross.move_to(point(px(ox + DESK_PAD_L), px(clamped_y)));
+                    h_cross.line_to(point(px(ox + DESK_PAD_L + plot_w), px(clamped_y)));
+                    if let Ok(path) = h_cross.build() {
+                        window.paint_path(path, palette.crosshair);
+                    }
+                }
+            }
+        },
+    )
+    .w_full()
+    .h_full()
+    .into_any_element();
+
+    let mut container = div()
+        .relative()
+        .w_full()
+        .h_full()
+        .bg(palette.desktop_bg)
+        .overflow_hidden()
+        .child(canvas_el);
+
+    if !legend_items.is_empty() {
+        container = container.child(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .left(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .text_size(px(10.5))
+                .children(legend_items.into_iter().map(|(label, col)| {
+                    div()
+                        .text_color(col)
+                        .child(SharedString::from(label))
+                        .into_any_element()
+                })),
+        );
+    }
+
+    for (i, label) in y_labels.into_iter().enumerate() {
+        let y = DESK_PAD_T + main_h * (i as f32 / 5.0) - 6.0;
+        container = container.child(
+            div()
+                .absolute()
+                .top(px(y))
+                .left(px(DESK_PAD_L + desk_plot_w + 8.0))
+                .text_size(px(10.0))
+                .text_color(palette.dim2)
+                .child(SharedString::from(label)),
+        );
+    }
+
+    if opts.show_vol {
+        container = container.child(
+            div()
+                .absolute()
+                .top(px((vol_top - 13.0).max(DESK_PAD_T)))
+                .left(px(DESK_PAD_L + desk_plot_w * 0.5 - 16.0))
+                .text_size(px(10.0))
+                .text_color(palette.dim2)
+                .child("成交量"),
+        );
+    }
+
+    container = container
+        .child(
+            div()
+                .absolute()
+                .bottom(px(5.0))
+                .left(px(DESK_PAD_L))
+                .text_size(px(10.0))
+                .text_color(palette.dim2)
+                .child(SharedString::from(left_axis_label)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(5.0))
+                .left(px((DESK_PAD_L + desk_plot_w - 28.0).max(DESK_PAD_L)))
+                .text_size(px(10.0))
+                .text_color(palette.dim2)
+                .child(SharedString::from(right_axis_label)),
+        );
+
+    if let Some((rel_x, text)) = tooltip {
+        let approx_w = (text.chars().count() as f32 * 6.5 + 18.0).min(total_w - 16.0);
+        let left = (rel_x - approx_w * 0.5).clamp(8.0, (total_w - approx_w - 8.0).max(8.0));
+        container = container.child(
+            div()
+                .absolute()
+                .top(px(6.0))
+                .left(px(left))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .bg(palette.desktop_panel2)
+                .border_1()
+                .border_color(palette.desktop_border)
+                .text_size(px(10.5))
+                .text_color(palette.text)
+                .child(SharedString::from(text)),
+        );
+    }
+
+    container.into_any_element()
+}
+
 pub fn render_chart_with_overlays(
     data: ChartData,
     market: Market,
@@ -233,6 +580,12 @@ pub fn render_chart_with_overlays(
     hover_pos: Option<Point<Pixels>>,
     bounds_sink: Rc<Cell<Option<Bounds<Pixels>>>>,
 ) -> AnyElement {
+    let data = match data {
+        ChartData::Candles(candles) if candles.len() > 48 => {
+            ChartData::Candles(candles[candles.len() - 48..].to_vec())
+        }
+        other => other,
+    };
     let summary = compute_chart_summary(&data, market, bounds_sink.get(), hover_pos);
     let canvas_el = render_chart_canvas(data, current_price, palette, hover_pos, bounds_sink.clone());
 
@@ -298,6 +651,7 @@ pub fn render_chart_with_overlays(
 fn compute_hover_rel_x(
     bounds: Option<Bounds<Pixels>>,
     hover_pos: Option<Point<Pixels>>,
+    pad_l: f32,
     plot_w: f32,
 ) -> Option<f32> {
     let bounds = bounds?;
@@ -306,7 +660,7 @@ fn compute_hover_rel_x(
         return None;
     }
     let rel_x: f32 = (pos.x - bounds.origin.x).into();
-    if rel_x < PAD_L || rel_x > PAD_L + plot_w {
+    if rel_x < pad_l || rel_x > pad_l + plot_w {
         return None;
     }
     Some(rel_x)
@@ -352,17 +706,11 @@ impl CandleExt for Candle {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_minute(
     points: &[MinutePoint],
     prev_close: f64,
     current_price: f64,
-    ox: f32,
-    oy: f32,
-    plot_w: f32,
-    main_h: f32,
-    vol_h: f32,
-    vol_top: f32,
+    layout: ChartPaintLayout,
     palette: Palette,
     window: &mut Window,
 ) {
@@ -370,24 +718,26 @@ fn paint_minute(
         return;
     }
     let (lo, hi) = minute_bounds(points, prev_close);
-    let y_scale = ScaleLinear::new([lo, hi], [PAD_T + main_h, PAD_T]);
+    let y_scale = ScaleLinear::new([lo, hi], [layout.pad_t + layout.main_h, layout.pad_t]);
     let n = points.len();
 
     let x_of = |i: usize| -> f32 {
         if n <= 1 {
-            ox + PAD_L + plot_w * 0.5
+            layout.ox + layout.pad_l + layout.plot_w * 0.5
         } else {
-            ox + PAD_L + (i as f32 / (n - 1) as f32) * plot_w
+            layout.ox + layout.pad_l + (i as f32 / (n - 1) as f32) * layout.plot_w
         }
     };
-    let y_of = |v: f64| -> f32 { oy + y_scale.tick(&v).unwrap_or(PAD_T + main_h * 0.5) };
+    let y_of = |v: f64| -> f32 {
+        layout.oy + y_scale.tick(&v).unwrap_or(layout.pad_t + layout.main_h * 0.5)
+    };
 
     // Previous close dashed reference line
     if prev_close > 0.0 {
         let y_prev = y_of(prev_close);
         let mut ref_line = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)]);
-        ref_line.move_to(point(px(ox + PAD_L), px(y_prev)));
-        ref_line.line_to(point(px(ox + PAD_L + plot_w), px(y_prev)));
+        ref_line.move_to(point(px(layout.ox + layout.pad_l), px(y_prev)));
+        ref_line.line_to(point(px(layout.ox + layout.pad_l + layout.plot_w), px(y_prev)));
         if let Ok(path) = ref_line.build() {
             window.paint_path(path, palette.prev_line);
         }
@@ -400,7 +750,7 @@ fn paint_minute(
     // Translucent area under minute line
     if n >= 2 {
         let mut area = PathBuilder::fill();
-        let bottom_y = oy + PAD_T + main_h;
+        let bottom_y = layout.oy + layout.pad_t + layout.main_h;
         area.move_to(point(px(x_of(0)), px(y_of(points[0].price))));
         for (i, pt) in points.iter().enumerate().skip(1) {
             area.line_to(point(px(x_of(i)), px(y_of(pt.price))));
@@ -409,11 +759,11 @@ fn paint_minute(
         area.line_to(point(px(x_of(0)), px(bottom_y)));
         area.close();
         if let Ok(path) = area.build() {
-            window.paint_path(path, with_alpha(line_col, 0.16));
+            window.paint_path(path, with_alpha(line_col, 0.18));
         }
 
         // Price line
-        let mut line = PathBuilder::stroke(px(1.4));
+        let mut line = PathBuilder::stroke(px(1.5));
         line.move_to(point(px(x_of(0)), px(y_of(points[0].price))));
         for (i, pt) in points.iter().enumerate().skip(1) {
             line.line_to(point(px(x_of(i)), px(y_of(pt.price))));
@@ -422,22 +772,24 @@ fn paint_minute(
             window.paint_path(path, line_col);
         }
 
-        // Average (VWAP) yellow line when available
-        let mut avg_path = PathBuilder::stroke(px(1.0));
-        let mut started = false;
-        for (i, pt) in points.iter().enumerate() {
-            if let Some(avg) = pt.avg_price {
-                let p = point(px(x_of(i)), px(y_of(avg)));
-                if !started {
-                    avg_path.move_to(p);
-                    started = true;
-                } else {
-                    avg_path.line_to(p);
+        if layout.show_ma {
+            // Average (VWAP) yellow line when available
+            let mut avg_path = PathBuilder::stroke(px(1.0));
+            let mut started = false;
+            for (i, pt) in points.iter().enumerate() {
+                if let Some(avg) = pt.avg_price {
+                    let p = point(px(x_of(i)), px(y_of(avg)));
+                    if !started {
+                        avg_path.move_to(p);
+                        started = true;
+                    } else {
+                        avg_path.line_to(p);
+                    }
                 }
             }
-        }
-        if started && let Ok(path) = avg_path.build() {
-            window.paint_path(path, with_alpha(palette.ma5, 0.8));
+            if started && let Ok(path) = avg_path.build() {
+                window.paint_path(path, with_alpha(palette.ma5, 0.8));
+            }
         }
     }
 
@@ -451,17 +803,21 @@ fn paint_minute(
         ));
     }
 
+    if !layout.show_vol || layout.vol_h <= 0.0 {
+        return;
+    }
+
     // Volume bars
     let max_vol = points
         .iter()
         .map(|p| p.volume)
         .fold(0.0_f64, f64::max)
         .max(1.0);
-    let bw = (plot_w / n.max(1) as f32 - 0.5).max(1.0);
+    let bw = (layout.plot_w / n.max(1) as f32 - 0.5).max(1.0);
 
     for (i, pt) in points.iter().enumerate() {
         let ratio = (pt.volume / max_vol).clamp(0.08, 1.0) as f32;
-        let vh = ratio * vol_h;
+        let vh = ratio * layout.vol_h;
         let up_bar = if i == 0 {
             pt.price >= prev_close
         } else {
@@ -473,7 +829,7 @@ fn paint_minute(
             with_alpha(palette.down, 0.52)
         };
         let x = x_of(i) - bw * 0.5;
-        let y = oy + vol_top + vol_h - vh;
+        let y = layout.oy + layout.vol_top + layout.vol_h - vh;
         window.paint_quad(fill(
             Bounds::new(point(px(x), px(y)), size(px(bw), px(vh))),
             col,
@@ -481,15 +837,9 @@ fn paint_minute(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_candles(
     candles: &[Candle],
-    ox: f32,
-    oy: f32,
-    plot_w: f32,
-    main_h: f32,
-    vol_h: f32,
-    vol_top: f32,
+    layout: ChartPaintLayout,
     palette: Palette,
     window: &mut Window,
 ) {
@@ -497,39 +847,43 @@ fn paint_candles(
         return;
     }
     let (lo, hi) = candle_bounds(candles);
-    let y_scale = ScaleLinear::new([lo, hi], [PAD_T + main_h, PAD_T]);
+    let y_scale = ScaleLinear::new([lo, hi], [layout.pad_t + layout.main_h, layout.pad_t]);
     let n = candles.len();
-    let gap = plot_w / n as f32;
-    let bw = (gap * 0.66).clamp(1.5, 9.0);
+    let gap = layout.plot_w / n as f32;
+    let bw = (gap * 0.64).clamp(1.5, 11.0);
 
-    let cx_of = |i: usize| -> f32 { ox + PAD_L + gap * (i as f32 + 0.5) };
-    let cy_of = |v: f64| -> f32 { oy + y_scale.tick(&v).unwrap_or(PAD_T + main_h * 0.5) };
+    let cx_of = |i: usize| -> f32 { layout.ox + layout.pad_l + gap * (i as f32 + 0.5) };
+    let cy_of = |v: f64| -> f32 {
+        layout.oy + y_scale.tick(&v).unwrap_or(layout.pad_t + layout.main_h * 0.5)
+    };
 
-    // Moving averages: MA5, MA10, MA20
-    let mas = [
-        (5_usize, palette.ma5),
-        (10_usize, palette.ma10),
-        (20_usize, palette.ma20),
-    ];
-    for (period, color) in mas {
-        if n < period {
-            continue;
-        }
-        let mut ma_path = PathBuilder::stroke(px(1.0));
-        let mut started = false;
-        for i in (period - 1)..n {
-            let sum: f64 = candles[(i + 1 - period)..=i].iter().map(|c| c.close).sum();
-            let avg = sum / period as f64;
-            let p = point(px(cx_of(i)), px(cy_of(avg)));
-            if !started {
-                ma_path.move_to(p);
-                started = true;
-            } else {
-                ma_path.line_to(p);
+    if layout.show_ma {
+        // Moving averages: MA5, MA10, MA20
+        let mas = [
+            (5_usize, palette.ma5),
+            (10_usize, palette.ma10),
+            (20_usize, palette.ma20),
+        ];
+        for (period, color) in mas {
+            if n < period {
+                continue;
             }
-        }
-        if started && let Ok(path) = ma_path.build() {
-            window.paint_path(path, color);
+            let mut ma_path = PathBuilder::stroke(px(1.1));
+            let mut started = false;
+            for i in (period - 1)..n {
+                let sum: f64 = candles[(i + 1 - period)..=i].iter().map(|c| c.close).sum();
+                let avg = sum / period as f64;
+                let p = point(px(cx_of(i)), px(cy_of(avg)));
+                if !started {
+                    ma_path.move_to(p);
+                    started = true;
+                } else {
+                    ma_path.line_to(p);
+                }
+            }
+            if started && let Ok(path) = ma_path.build() {
+                window.paint_path(path, color);
+            }
         }
     }
 
@@ -556,27 +910,27 @@ fn paint_candles(
             col,
         ));
 
-        // Candle body (hollow red on up, filled green on down)
         let body_top = y_o.min(y_c);
         let body_h = (y_c - y_o).abs().max(1.5);
         let rect = Bounds::new(point(px(x - bw * 0.5), px(body_top)), size(px(bw), px(body_h)));
-        if is_up {
+        if is_up && !layout.filled_up_candles {
             window.paint_quad(fill(rect, palette.panel_bg));
             window.paint_quad(outline(rect, col, BorderStyle::Solid));
         } else {
             window.paint_quad(fill(rect, col));
         }
 
-        // Volume bar
-        let v_ratio = (c.volume / max_vol).clamp(0.08, 1.0) as f32;
-        let vh = v_ratio * vol_h;
-        window.paint_quad(fill(
-            Bounds::new(
-                point(px(x - bw * 0.5), px(oy + vol_top + vol_h - vh)),
-                size(px(bw), px(vh)),
-            ),
-            with_alpha(col, 0.50),
-        ));
+        if layout.show_vol && layout.vol_h > 0.0 {
+            let v_ratio = (c.volume / max_vol).clamp(0.08, 1.0) as f32;
+            let vh = v_ratio * layout.vol_h;
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(px(x - bw * 0.5), px(layout.oy + layout.vol_top + layout.vol_h - vh)),
+                    size(px(bw), px(vh)),
+                ),
+                with_alpha(col, 0.50),
+            ));
+        }
     }
 }
 

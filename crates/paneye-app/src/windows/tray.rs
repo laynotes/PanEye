@@ -14,6 +14,7 @@ gpui_kit::actions!(
     paneye_win_tray,
     [
         TogglePanel,
+        OpenMainWindow,
         ToggleFloatingBar,
         ResetFloatingBarPos,
         OpenSettings,
@@ -24,6 +25,9 @@ gpui_kit::actions!(
 pub fn register_actions(cx: &mut App) {
     cx.on_action(|_: &TogglePanel, cx| {
         window_manager::toggle_panel_from_tray(cx);
+    })
+    .on_action(|_: &OpenMainWindow, cx| {
+        window_manager::open_main_window(cx);
     })
     .on_action(|_: &ToggleFloatingBar, cx| {
         let model_entity = cx.global::<AppModelGlobal>().model.clone();
@@ -64,6 +68,7 @@ pub fn build_tray_menu(cx: &mut App) -> Vec<MenuItem> {
 
     vec![
         MenuItem::action("打开 / 收起看板", TogglePanel),
+        MenuItem::action("打开主窗口", OpenMainWindow),
         MenuItem::separator(),
         MenuItem::action(
             if pill_enabled {

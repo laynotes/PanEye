@@ -84,6 +84,8 @@ pub struct Quote {
     /// Normalized to quote currency (CNY Yuan or HKD)
     pub amount: f64,
     pub turnover_pct: Option<f64>,
+    #[serde(default)]
+    pub pe_ratio: Option<f64>,
     pub bid: [Option<(f64, f64)>; 5],
     pub ask: [Option<(f64, f64)>; 5],
     pub ts: i64,
@@ -109,6 +111,21 @@ impl Quote {
             0.0
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeSide {
+    Buy,
+    Sell,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TickTrade {
+    pub time: String,
+    pub price: f64,
+    pub volume: f64,
+    pub side: TradeSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

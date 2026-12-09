@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::model::{
-    AppSettings, ChartData, KlinePeriod, Quote, SortMode, Source, WatchlistItem,
+    AppSettings, ChartData, KlinePeriod, Quote, SortMode, Source, TickTrade, WatchlistItem,
 };
 
 const MAX_SPARKLINE_POINTS: usize = 24;
@@ -21,6 +21,7 @@ pub struct CoreState {
     pub selected_symbol: Option<String>,
     pub chart_period: KlinePeriod,
     pub chart_cache: HashMap<(String, KlinePeriod), ChartData>,
+    pub trade_cache: HashMap<String, Vec<TickTrade>>,
     pub settings: AppSettings,
     pub active_source: Source,
     pub last_updated_ts: Option<i64>,
@@ -38,6 +39,7 @@ impl CoreState {
             selected_symbol: None,
             chart_period: KlinePeriod::Minute,
             chart_cache: HashMap::new(),
+            trade_cache: HashMap::new(),
             settings,
             active_source,
             last_updated_ts: None,

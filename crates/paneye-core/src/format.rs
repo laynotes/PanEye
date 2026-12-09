@@ -120,6 +120,54 @@ pub fn fmt_price(price: f64, market: Market) -> String {
     }
 }
 
+pub fn fmt_number_commas(price: f64, decimals: usize) -> String {
+    let fixed = format!("{price:.decimals$}");
+    let (neg, unsigned) = if let Some(rest) = fixed.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, fixed.as_str())
+    };
+    let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let bytes = int_part.as_bytes();
+    let mut grouped = String::with_capacity(bytes.len() + bytes.len() / 3 + 8);
+    for (idx, &b) in bytes.iter().enumerate() {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(b as char);
+    }
+    let mut out = String::with_capacity(grouped.len() + frac_part.len() + 2);
+    if neg {
+        out.push('-');
+    }
+    out.push_str(&grouped);
+    if !frac_part.is_empty() {
+        out.push('.');
+        out.push_str(frac_part);
+    }
+    out
+}
+
+pub fn fmt_price_commas(price: f64, market: Market) -> String {
+    let decimals = if market == Market::Hk && price > 0.0 && price < 10.0 {
+        3
+    } else {
+        2
+    };
+    fmt_number_commas(price, decimals)
+}
+
+pub fn compute_order_book_ratio(quote: &Quote) -> Option<f64> {
+    let bid_sum: f64 = quote.bid.iter().flatten().map(|(_, vol)| *vol).sum();
+    let ask_sum: f64 = quote.ask.iter().flatten().map(|(_, vol)| *vol).sum();
+    let total = bid_sum + ask_sum;
+    if total <= 0.0 {
+        None
+    } else {
+        Some((bid_sum - ask_sum) / total * 100.0)
+    }
+}
+
 pub fn fmt_pct(pct: f64) -> String {
     if pct > 0.0001 {
         format!("+{pct:.2}%")
@@ -602,6 +650,7 @@ mod tests {
             volume: 32_000.0,
             amount: 540_000_000.0,
             turnover_pct: Some(0.32),
+            pe_ratio: None,
             bid: [None; 5],
             ask: [None; 5],
             ts: 0,
@@ -804,5 +853,16 @@ mod tests {
         assert_eq!(off.direction, PriceDirection::Offline);
         assert_eq!(off.spans[1].direction, PriceDirection::Offline);
         assert!(off.tooltip.ends_with(" · 离线"));
+
+        assert_eq!(fmt_price_commas(1506.35, Market::A), "1,506.35");
+        assert_eq!(fmt_price_commas(350.52, Market::Hk), "350.52");
+        assert_eq!(fmt_price_commas(8.123, Market::Hk), "8.123");
+
+        let mut book_q = make_quote("sh600519", "贵州茅台", Market::A, 1506.35, 1532.88);
+        assert_eq!(compute_order_book_ratio(&book_q), None);
+        book_q.bid[0] = Some((1506.34, 600.0));
+        book_q.ask[0] = Some((1506.36, 400.0));
+        let ratio = compute_order_book_ratio(&book_q).unwrap();
+        assert!((ratio - 20.0).abs() < 1e-6);
     }
 }

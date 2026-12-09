@@ -274,6 +274,7 @@ mod tests {
                     volume: 1000.0,
                     amount: 100000.0,
                     turnover_pct: None,
+                    pe_ratio: None,
                     bid: [None; 5],
                     ask: [None; 5],
                     ts: 0,

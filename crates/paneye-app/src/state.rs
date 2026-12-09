@@ -21,6 +21,41 @@ use tokio::sync::{Mutex, oneshot};
 
 use crate::tray_controller::TrayController;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketFilter {
+    All,
+    A,
+    Hk,
+    Index,
+}
+
+impl MarketFilter {
+    pub const ALL: [MarketFilter; 4] = [
+        MarketFilter::All,
+        MarketFilter::A,
+        MarketFilter::Hk,
+        MarketFilter::Index,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::A => "A股",
+            Self::Hk => "港股",
+            Self::Index => "指数",
+        }
+    }
+
+    pub fn matches(self, market: Market) -> bool {
+        match self {
+            Self::All => true,
+            Self::A => market == Market::A,
+            Self::Hk => market == Market::Hk,
+            Self::Index => market == Market::Index,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRoute {
     Disclaimer,
@@ -60,8 +95,20 @@ pub struct AppModel {
     pub rotate_index: usize,
     pub search_seq: u64,
     pub chart_req_seq: u64,
+    pub trade_req_seq: u64,
+    pub is_loading_trades: bool,
+    pub trade_loaded_at: HashMap<String, Instant>,
     pub last_cache_saved_at: Option<Instant>,
     pub panel_window: Option<AnyWindowHandle>,
+    pub main_window: Option<AnyWindowHandle>,
+    pub main_window_opening: bool,
+    pub open_tabs: Vec<String>,
+    pub main_active_symbol: Option<String>,
+    pub main_chart_period: KlinePeriod,
+    pub main_filter: MarketFilter,
+    pub main_show_ma: bool,
+    pub main_show_vol: bool,
+    pub main_show_crosshair: bool,
     #[allow(dead_code)]
     pub floating_pill_window: Option<AnyWindowHandle>,
     #[allow(dead_code)]
@@ -85,6 +132,8 @@ impl AppModel {
         } else {
             PanelRoute::Disclaimer
         };
+        let open_tabs: Vec<String> = watchlist.iter().take(3).map(|w| w.symbol.clone()).collect();
+        let main_active_symbol = watchlist.first().map(|w| w.symbol.clone());
         let mut core = CoreState::new(watchlist, settings);
         if let Some(cache) = cached_quotes {
             let now_utc = Utc::now();
@@ -118,8 +167,20 @@ impl AppModel {
             rotate_index: 0,
             search_seq: 0,
             chart_req_seq: 0,
+            trade_req_seq: 0,
+            is_loading_trades: false,
+            trade_loaded_at: HashMap::new(),
             last_cache_saved_at: None,
             panel_window: None,
+            main_window: None,
+            main_window_opening: false,
+            open_tabs,
+            main_active_symbol,
+            main_chart_period: KlinePeriod::Day,
+            main_filter: MarketFilter::All,
+            main_show_ma: true,
+            main_show_vol: true,
+            main_show_crosshair: true,
             floating_pill_window: None,
             floating_pill_opening: false,
             v2_notice: None,
@@ -214,24 +275,17 @@ impl AppModel {
     pub fn quit_app(cx: &mut App) {
         if cx.has_global::<AppModelGlobal>() {
             let model_entity = cx.global::<AppModelGlobal>().model.clone();
-            let (panel_win, pill_win) = model_entity.update(cx, |m, _| {
+            let (panel_win, main_win, pill_win) = model_entity.update(cx, |m, _| {
                 m.save_quote_cache_now(true);
-                (m.panel_window, m.floating_pill_window)
+                (m.panel_window, m.main_window, m.floating_pill_window)
             });
             let active_windows = cx.windows();
-            if let Some(handle) = panel_win
-                && active_windows.contains(&handle)
-            {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.remove_window();
-                });
-            }
-            if let Some(handle) = pill_win
-                && active_windows.contains(&handle)
-            {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.remove_window();
-                });
+            for handle in [panel_win, main_win, pill_win].into_iter().flatten() {
+                if active_windows.contains(&handle) {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
             }
         }
         if cx.has_global::<TrayGlobal>() {
@@ -378,10 +432,10 @@ impl AppModel {
                             Err(e) => Err(e),
                         }
                     }
-                    _ => match primary_chart.fetch_kline(&sym_req, period, 48).await {
+                    _ => match primary_chart.fetch_kline(&sym_req, period, 70).await {
                         Ok(candles) => Ok(ChartData::Candles(candles)),
                         Err(e) if primary_chart.source() != Source::Tencent => {
-                            match fallback_chart.fetch_kline(&sym_req, period, 48).await {
+                            match fallback_chart.fetch_kline(&sym_req, period, 70).await {
                                 Ok(candles) => Ok(ChartData::Candles(candles)),
                                 Err(_) => Err(e),
                             }
@@ -427,6 +481,127 @@ impl AppModel {
             });
         })
         .detach();
+    }
+
+    pub fn load_trades_for(&mut self, symbol: String, force: bool, cx: &mut Context<Self>) {
+        let ttl = if self.is_auto_poll_allowed(Utc::now()) {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_secs(60)
+        };
+        if !force
+            && let Some(loaded_at) = self.trade_loaded_at.get(&symbol)
+            && loaded_at.elapsed() < ttl
+            && self.core.trade_cache.contains_key(&symbol)
+        {
+            self.is_loading_trades = false;
+            return;
+        }
+
+        self.trade_req_seq = self.trade_req_seq.wrapping_add(1);
+        let req_seq = self.trade_req_seq;
+        self.is_loading_trades = true;
+        cx.notify();
+
+        let providers = self.providers.clone();
+        let runtime = self.runtime.clone();
+        let sym_req = symbol.clone();
+
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = oneshot::channel();
+            runtime.spawn(async move {
+                let res = providers.fetch_trades(&sym_req, 30).await;
+                let _ = tx.send(res);
+            });
+
+            let Ok(res) = rx.await else {
+                let _ = this.update(cx, |model, cx| {
+                    if model.trade_req_seq == req_seq {
+                        model.is_loading_trades = false;
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+
+            let _ = this.update(cx, |model, cx| {
+                if model.trade_req_seq == req_seq {
+                    model.is_loading_trades = false;
+                }
+                if let Ok(trades) = res
+                    && !trades.is_empty()
+                {
+                    model.trade_loaded_at.insert(symbol.clone(), Instant::now());
+                    model.core.trade_cache.insert(symbol, trades);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_main_stock(&mut self, symbol: String, cx: &mut Context<Self>) {
+        self.main_active_symbol = Some(symbol.clone());
+        if !self.open_tabs.contains(&symbol) {
+            if self.open_tabs.len() >= 8
+                && let Some(pos) = self.open_tabs.iter().position(|s| s != &symbol)
+            {
+                self.open_tabs.remove(pos);
+            }
+            self.open_tabs.push(symbol.clone());
+        }
+        let period = self.main_chart_period;
+        self.load_chart_for(symbol.clone(), period, false, cx);
+        self.load_trades_for(symbol, false, cx);
+        cx.notify();
+    }
+
+    pub fn close_main_tab(&mut self, symbol: &str, cx: &mut Context<Self>) {
+        if self.open_tabs.len() <= 1 {
+            return;
+        }
+        let Some(pos) = self.open_tabs.iter().position(|s| s == symbol) else {
+            return;
+        };
+        self.open_tabs.remove(pos);
+        if self.main_active_symbol.as_deref() == Some(symbol) {
+            let next_idx = pos.min(self.open_tabs.len().saturating_sub(1));
+            if let Some(next_sym) = self.open_tabs.get(next_idx).cloned() {
+                self.main_active_symbol = Some(next_sym.clone());
+                let period = self.main_chart_period;
+                self.load_chart_for(next_sym.clone(), period, false, cx);
+                self.load_trades_for(next_sym, false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_main_chart_period(&mut self, period: KlinePeriod, cx: &mut Context<Self>) {
+        self.main_chart_period = period;
+        if let Some(sym) = self.main_active_symbol.clone() {
+            self.load_chart_for(sym, period, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_main_filter(&mut self, filter: MarketFilter, cx: &mut Context<Self>) {
+        self.main_filter = filter;
+        cx.notify();
+    }
+
+    pub fn toggle_main_ma(&mut self, cx: &mut Context<Self>) {
+        self.main_show_ma = !self.main_show_ma;
+        cx.notify();
+    }
+
+    pub fn toggle_main_vol(&mut self, cx: &mut Context<Self>) {
+        self.main_show_vol = !self.main_show_vol;
+        cx.notify();
+    }
+
+    pub fn toggle_main_crosshair(&mut self, cx: &mut Context<Self>) {
+        self.main_show_crosshair = !self.main_show_crosshair;
+        cx.notify();
     }
 
     pub fn search_stocks(&mut self, query: String, cx: &mut Context<Self>) {
@@ -551,6 +726,25 @@ impl AppModel {
             }
             if matches!(&self.route, PanelRoute::Detail(s) if s == symbol) {
                 self.route = PanelRoute::List;
+            }
+            if self.open_tabs.len() > 1 || self.core.watchlist.is_empty() {
+                self.open_tabs.retain(|s| s != symbol);
+            }
+            if self.main_active_symbol.as_deref() == Some(symbol) {
+                let next_sym = self
+                    .open_tabs
+                    .first()
+                    .cloned()
+                    .or_else(|| self.core.watchlist.first().map(|w| w.symbol.clone()));
+                self.main_active_symbol = next_sym.clone();
+                if let Some(sym) = next_sym {
+                    if !self.open_tabs.contains(&sym) {
+                        self.open_tabs.push(sym.clone());
+                    }
+                    let period = self.main_chart_period;
+                    self.load_chart_for(sym.clone(), period, false, cx);
+                    self.load_trades_for(sym, false, cx);
+                }
             }
             cx.notify();
         }

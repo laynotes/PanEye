@@ -218,7 +218,6 @@ pub fn render_list_view(
     let model_refresh = model_entity.clone();
     let model_add = model_entity.clone();
     let model_settings = model_entity.clone();
-    let model_v2 = model_entity.clone();
 
     div()
         .size_full()
@@ -380,10 +379,7 @@ pub fn render_list_view(
                     });
                 }))
                 .child(toolbar_btn("tb-v2", IconName::LayoutDashboard, "主窗口", palette, false, move |_, _, cx| {
-                    model_v2.update(cx, |m, cx| {
-                        m.v2_notice = Some("三栏大图表主窗口将在 v2 版本开放".to_string());
-                        cx.notify();
-                    });
+                    cx.defer(crate::window_manager::open_main_window);
                 }))
                 .child(toolbar_btn("tb-quit", IconName::CircleX, "退出", palette, true, |_, _, cx| {
                     AppModel::quit_app(cx);

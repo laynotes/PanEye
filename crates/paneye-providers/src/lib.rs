@@ -10,7 +10,7 @@ use std::{
 
 use paneye_core::{
     AppSettings, ChartProvider, ProviderError, QuoteEngine, QuoteProvider, SearchProvider,
-    SearchResult, Source,
+    SearchResult, Source, TickTrade,
 };
 
 pub use eastmoney::EastmoneyProvider;
@@ -80,5 +80,17 @@ impl ProviderSuite {
         let mut seen = HashSet::new();
         results.retain(|item| seen.insert(item.symbol.clone()));
         Ok(results)
+    }
+
+    /// Fetches latest tick-by-tick trades via Eastmoney details API, falling back to Tencent.
+    pub async fn fetch_trades(
+        &self,
+        symbol: &str,
+        count: usize,
+    ) -> Result<Vec<TickTrade>, ProviderError> {
+        match self.eastmoney.fetch_trades(symbol, count).await {
+            Ok(list) if !list.is_empty() => Ok(list),
+            _ => self.tencent.fetch_trades(symbol, count).await,
+        }
     }
 }

@@ -322,6 +322,7 @@ mod tests {
             volume: 40335.0,
             amount: 6_113_999_599.0,
             turnover_pct: Some(0.32),
+            pe_ratio: None,
             bid: [None; 5],
             ask: [None; 5],
             ts: 1_700_000_000,

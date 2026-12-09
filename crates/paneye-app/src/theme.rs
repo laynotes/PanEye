@@ -31,6 +31,15 @@ pub struct Palette {
     pub ma10: Rgba,
     pub ma20: Rgba,
     pub hint_bg: Rgba,
+    pub desktop_bg: Rgba,
+    pub desktop_panel: Rgba,
+    pub desktop_panel2: Rgba,
+    pub desktop_border: Rgba,
+    pub desktop_grid: Rgba,
+    pub accent: Rgba,
+    pub accent_bg: Rgba,
+    pub gold: Rgba,
+    pub gold_border: Rgba,
 }
 
 impl Palette {
@@ -60,6 +69,15 @@ impl Palette {
             ma10: rgba(0x5aaaffe6),
             ma20: rgba(0xbe8cffd9),
             hint_bg: rgba(0x000000e0),
+            desktop_bg: rgb(0x0d0f14),
+            desktop_panel: rgb(0x151820),
+            desktop_panel2: rgb(0x1b1f29),
+            desktop_border: rgb(0x262b36),
+            desktop_grid: rgb(0x1e232d),
+            accent: rgb(0x5b8cff),
+            accent_bg: rgba(0x5b8cff24),
+            gold: rgb(0xe0a94a),
+            gold_border: rgba(0xe0a94a59),
         }
     }
 
@@ -89,6 +107,15 @@ impl Palette {
             ma10: rgba(0x1e7be6e6),
             ma20: rgba(0x8e44dde6),
             hint_bg: rgba(0x1c1c1ee6),
+            desktop_bg: rgb(0xf4f6fa),
+            desktop_panel: rgb(0xffffff),
+            desktop_panel2: rgb(0xeef1f6),
+            desktop_border: rgb(0xdde2ec),
+            desktop_grid: rgb(0xe8ecf3),
+            accent: rgb(0x3b6ef5),
+            accent_bg: rgba(0x3b6ef51a),
+            gold: rgb(0xb87a00),
+            gold_border: rgba(0xb87a004d),
         }
     }
 

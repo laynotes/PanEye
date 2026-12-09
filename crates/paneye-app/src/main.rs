@@ -146,10 +146,15 @@ fn spawn_quote_poller(cx: &mut App) {
                 });
 
                 if let Ok((res, active_source, backoff)) = rx.await {
-                    let (had_flashes, recommended_secs) = cx.update(|cx| {
-                        let flashed = model_entity.update(cx, |m, cx| {
+                    let (had_flashes, active_main_sym, recommended_secs) = cx.update(|cx| {
+                        let res = model_entity.update(cx, |m, cx| {
                             let had_flashes =
                                 m.apply_quote_fetch_result(res, active_source, false);
+                            let main_sym = if m.main_window.is_some() {
+                                m.main_active_symbol.clone()
+                            } else {
+                                None
+                            };
                             let markets: Vec<_> =
                                 m.core.watchlist.iter().map(|w| w.market).collect();
                             let cal = TradingCalendar::shared();
@@ -159,11 +164,19 @@ fn spawn_quote_poller(cx: &mut App) {
                                 overall,
                             );
                             cx.notify();
-                            (had_flashes, if backoff > 0 { backoff } else { rec })
+                            (had_flashes, main_sym, if backoff > 0 { backoff } else { rec })
                         });
                         AppModel::sync_tray(cx);
-                        flashed
+                        res
                     });
+
+                    if let Some(sym) = active_main_sym {
+                        cx.update(|cx| {
+                            model_entity.update(cx, |m, cx| {
+                                m.load_trades_for(sym, false, cx);
+                            });
+                        });
+                    }
 
                     sleep_secs = recommended_secs;
 
@@ -273,7 +286,17 @@ fn main() {
 
     app.on_reopen(|cx| {
         if cx.has_global::<AppModelGlobal>() {
-            window_manager::open_panel_top_right(cx);
+            let has_main = cx
+                .global::<AppModelGlobal>()
+                .model
+                .read(cx)
+                .main_window
+                .is_some_and(|h| cx.windows().contains(&h));
+            if has_main {
+                window_manager::open_main_window(cx);
+            } else {
+                window_manager::open_panel_top_right(cx);
+            }
         }
     });
 

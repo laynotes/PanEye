@@ -3,8 +3,8 @@ use chrono::{FixedOffset, NaiveDateTime, TimeZone};
 use encoding_rs::GBK;
 use paneye_core::{
     Candle, ChartProvider, KlinePeriod, Market, MinutePoint, ProviderError, Quote, QuoteProvider,
-    SearchProvider, SearchResult, Source, TradingState, infer_market, normalize_symbol,
-    to_tencent_quote_code,
+    SearchProvider, SearchResult, Source, TickTrade, TradeSide, TradingState, infer_market,
+    normalize_symbol, to_tencent_quote_code,
 };
 use reqwest::Client;
 use serde_json::Value;
@@ -18,6 +18,34 @@ pub struct TencentProvider {
 impl TencentProvider {
     pub fn new(client: Client) -> Self {
         Self { client }
+    }
+
+    pub async fn fetch_trades(
+        &self,
+        symbol: &str,
+        count: usize,
+    ) -> Result<Vec<TickTrade>, ProviderError> {
+        let canonical = normalize_symbol(symbol)
+            .ok_or_else(|| ProviderError::Unsupported(symbol.to_string()))?;
+        let bytes = self
+            .client
+            .get("https://stock.gtimg.cn/data/index.php")
+            .query(&[
+                ("appn", "detail"),
+                ("action", "data"),
+                ("c", canonical.as_str()),
+                ("p", "0"),
+            ])
+            .send()
+            .await
+            .map_err(map_reqwest_err)?
+            .error_for_status()
+            .map_err(map_reqwest_err)?
+            .bytes()
+            .await
+            .map_err(map_reqwest_err)?;
+        let (text, _, _) = GBK.decode(&bytes);
+        parse_tencent_detail_trades(&text, count)
     }
 }
 
@@ -247,6 +275,11 @@ pub fn parse_tencent_quotes(body: &str) -> Vec<Quote> {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|&v| v > 0.0 && market != Market::Index);
 
+        let pe_ratio = parts
+            .get(39)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|&v| v > 0.0 && market != Market::Index);
+
         let ts = parse_tencent_timestamp(parts[30]);
 
         out.push(Quote {
@@ -261,6 +294,7 @@ pub fn parse_tencent_quotes(body: &str) -> Vec<Quote> {
             volume,
             amount,
             turnover_pct,
+            pe_ratio,
             bid,
             ask,
             ts,
@@ -520,6 +554,48 @@ pub fn parse_tencent_smartbox(body: &str) -> Vec<SearchResult> {
         });
     }
     results
+}
+
+pub fn parse_tencent_detail_trades(
+    body: &str,
+    count: usize,
+) -> Result<Vec<TickTrade>, ProviderError> {
+    let start = body.find('"').ok_or(ProviderError::EmptyResponse)?;
+    let end = body.rfind('"').ok_or(ProviderError::EmptyResponse)?;
+    if end <= start + 1 {
+        return Err(ProviderError::EmptyResponse);
+    }
+    let payload = &body[start + 1..end];
+    let mut trades = Vec::new();
+    for entry in payload.split('|') {
+        let cols: Vec<&str> = entry.split('/').collect();
+        if cols.len() < 7 {
+            continue;
+        }
+        let time = cols[1].trim().to_string();
+        let price = parse_f64(cols[2]);
+        let volume = parse_f64(cols[4]);
+        let side = match cols[6].trim() {
+            "B" => TradeSide::Buy,
+            "S" => TradeSide::Sell,
+            _ => TradeSide::Neutral,
+        };
+        if price <= 0.0 || time.is_empty() {
+            continue;
+        }
+        trades.push(TickTrade {
+            time,
+            price,
+            volume,
+            side,
+        });
+    }
+    if trades.is_empty() {
+        return Err(ProviderError::EmptyResponse);
+    }
+    trades.reverse();
+    trades.truncate(count.max(1));
+    Ok(trades)
 }
 
 fn parse_f64(s: &str) -> f64 {

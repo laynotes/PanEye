@@ -348,6 +348,37 @@ pub fn popup_bounds_top_right(
     )
 }
 
+pub fn main_window_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let displays = cx.displays();
+    let primary = cx.primary_display();
+    let target = primary.as_ref().or_else(|| displays.first());
+    if let Some(disp) = target {
+        let vis = disp.visible_bounds();
+        let left: f32 = vis.left().into();
+        let top: f32 = vis.top().into();
+        let vis_w: f32 = vis.size.width.into();
+        let vis_h: f32 = vis.size.height.into();
+        let w = 1280.0_f32.min((vis_w - 40.0).max(960.0));
+        let h = 800.0_f32.min((vis_h - 40.0).max(620.0));
+        let x = left + ((vis_w - w) * 0.5).max(8.0);
+        let y = top + ((vis_h - h) * 0.5).max(8.0);
+        return (
+            WindowBounds::Windowed(Bounds::new(
+                point(px(x), px(y)),
+                gpui_kit::size(px(w), px(h)),
+            )),
+            Some(disp.id()),
+        );
+    }
+    (
+        WindowBounds::Windowed(Bounds::new(
+            point(px(80.0), px(60.0)),
+            gpui_kit::size(px(1280.0), px(800.0)),
+        )),
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::size;
