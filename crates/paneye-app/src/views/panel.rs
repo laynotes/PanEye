@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-pub const PANEL_WIDTH: f32 = 304.0;
+pub const PANEL_WIDTH: f32 = 352.0;
 
 pub fn target_panel_height(model: &AppModel) -> f32 {
     match &model.route {

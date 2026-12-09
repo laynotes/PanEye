@@ -92,8 +92,9 @@ pub fn render_sparkline(
             let y_scale = ScaleLinear::new([lo, hi], [h - 2.0, 2.0]);
             let mut builder = PathBuilder::stroke(px(1.2));
             let denom = (pts.len() - 1) as f32;
+            let draw_w = (w - 2.0).max(1.0);
             for (i, val) in pts.iter().enumerate() {
-                let x = ox + (i as f32 / denom) * w;
+                let x = ox + 1.0 + (i as f32 / denom) * draw_w;
                 let y = oy + y_scale.tick(val).unwrap_or(h * 0.5);
                 if i == 0 {
                     builder.move_to(point(px(x), px(y)));
