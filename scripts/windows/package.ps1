@@ -7,7 +7,8 @@ param(
     [switch]$NoInstaller,
     [string]$SignThumbprint = "",
     [string]$TimestampUrl = "http://timestamp.digicert.com",
-    [string]$IsccPath = ""
+    [string]$IsccPath = "",
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,9 +31,121 @@ $Target = if ($Arch -eq "aarch64") {
     "x86_64-pc-windows-msvc"
 }
 
-$CargoToml = Get-Content -Raw -Encoding UTF8 (Join-Path $RootDir "Cargo.toml")
-$VersionMatch = [regex]::Match($CargoToml, '\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"')
-$Version = if ($VersionMatch.Success) { $VersionMatch.Groups[1].Value } else { "0.1.0" }
+function Get-CargoPackageVersion {
+    param([string]$RootPath)
+    $cargoToml = Get-Content -Raw -Encoding UTF8 (Join-Path $RootPath "Cargo.toml")
+    $m = [regex]::Match($cargoToml, '\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return "0.1.0"
+}
+
+function Invoke-GitQuiet {
+    param([string[]]$GitArgs)
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $gitCmd) { return "" }
+    try {
+        $out = (& $gitCmd.Source @GitArgs 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) { return $out }
+    } catch {}
+    return ""
+}
+
+function Extract-Semver {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $m = [regex]::Match($Raw.Trim(), '(?:^|/)v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z._-]+)?)$')
+    if (-not $m.Success) { return $null }
+    $ver = $m.Groups[1].Value
+    $dashIdx = $ver.IndexOf('-')
+    if ($dashIdx -ge 0) {
+        $head = $ver.Substring(0, $dashIdx)
+        $tail = $ver.Substring($dashIdx)
+    } else {
+        $head = $ver
+        $tail = ""
+    }
+    if (($head.Split('.').Count) -eq 2) {
+        $head = "$head.0"
+    }
+    return "$head$tail"
+}
+
+function Parse-NumericTuple {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $m = [regex]::Match($Raw.Trim(), '^(\d+)\.(\d+)(?:\.(\d+))?')
+    if (-not $m.Success) { return $null }
+    $maj = [int]$m.Groups[1].Value
+    $min = [int]$m.Groups[2].Value
+    $pat = if ($m.Groups[3].Success -and -not [string]::IsNullOrWhiteSpace($m.Groups[3].Value)) { [int]$m.Groups[3].Value } else { 0 }
+    return @($maj, $min, $pat)
+}
+
+function Compare-TupleDesc {
+    param([int[]]$A, [int[]]$B)
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($A[$i] -ne $B[$i]) { return $B[$i].CompareTo($A[$i]) }
+    }
+    return 0
+}
+
+$FallbackVersion = Get-CargoPackageVersion -RootPath $RootDir
+$BranchRef = if (-not [string]::IsNullOrWhiteSpace($Version)) {
+    $Version.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:PANEYE_VERSION)) {
+    $env:PANEYE_VERSION.Trim()
+} else {
+    $b = Invoke-GitQuiet @("symbolic-ref", "--quiet", "--short", "HEAD")
+    if ([string]::IsNullOrWhiteSpace($b)) {
+        $b = Invoke-GitQuiet @("describe", "--tags", "--exact-match")
+    }
+    if ([string]::IsNullOrWhiteSpace($b)) {
+        $b = Invoke-GitQuiet @("rev-parse", "--short", "HEAD")
+    }
+    $b
+}
+
+$PkgVersion = if (-not [string]::IsNullOrWhiteSpace($BranchRef)) {
+    $sv = Extract-Semver -Raw $BranchRef
+    if ($sv) {
+        $sv
+    } else {
+        $sanitized = ([regex]::Replace($BranchRef, '[^0-9A-Za-z._-]+', '-')).Trim('-')
+        if (-not [string]::IsNullOrWhiteSpace($sanitized)) { $sanitized } else { $FallbackVersion }
+    }
+} else {
+    $FallbackVersion
+}
+
+$BundleTuple = Parse-NumericTuple -Raw $PkgVersion
+if ($null -eq $BundleTuple) {
+    $refsOut = Invoke-GitQuiet @("for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)")
+    $best = $null
+    if (-not [string]::IsNullOrWhiteSpace($refsOut)) {
+        foreach ($line in ($refsOut -split "`r?`n")) {
+            $cleaned = [regex]::Replace($line.Trim(), '^refs/(?:heads|remotes/[^/]+|tags)/', '')
+            $cleaned = [regex]::Replace($cleaned, '^origin/', '')
+            $sv = Extract-Semver -Raw $cleaned
+            if ($sv) {
+                $nt = Parse-NumericTuple -Raw $sv
+                if ($null -ne $nt) {
+                    if ($null -eq $best -or (Compare-TupleDesc -A $nt -B $best) -lt 0) {
+                        $best = $nt
+                    }
+                }
+            }
+        }
+    }
+    if ($null -ne $best) {
+        $BundleTuple = $best
+    } else {
+        $BundleTuple = Parse-NumericTuple -Raw $FallbackVersion
+        if ($null -eq $BundleTuple) { $BundleTuple = @(0, 1, 0) }
+    }
+}
+
+$BundleVersion = "{0}.{1}.{2}" -f $BundleTuple[0], $BundleTuple[1], $BundleTuple[2]
+$env:PANEYE_VERSION = $BundleVersion
 
 $IconFile = Join-Path $RootDir "assets\icon\PanEye.ico"
 if (-not (Test-Path $IconFile)) {
@@ -78,7 +191,7 @@ if (-not (Test-Path $ExeSrc)) {
 }
 
 $DistDir = Join-Path $RootDir "dist\windows"
-$BundleName = "PanEye-$Version-windows-$Arch"
+$BundleName = "PanEye-$PkgVersion-windows-$Arch"
 $PortableDir = Join-Path $DistDir $BundleName
 $PortableExe = Join-Path $PortableDir "PanEye.exe"
 $ZipPath = Join-Path $DistDir "$BundleName-portable.zip"
@@ -154,7 +267,7 @@ if (-not $NoInstaller) {
         $IssScript = Join-Path $PSScriptRoot "installer.iss"
         Write-Host "==> Building Inno Setup installer via $ResolvedIscc..."
         & $ResolvedIscc `
-            "/DMyAppVersion=$Version" `
+            "/DMyAppVersion=$PkgVersion" `
             "/DMyAppArch=$Arch" `
             "/DSourceDir=$PortableDir" `
             "/DOutputDir=$DistDir" `
@@ -177,6 +290,7 @@ if (-not $NoInstaller) {
 
 Write-Host ""
 Write-Host "=== Windows Packaging Complete ==="
+Write-Host "Version      : $PkgVersion (file version $BundleVersion.0)"
 Write-Host "Portable Dir : $PortableDir"
 Write-Host ("Executable   : {0} ({1:N2} MB)" -f $PortableExe, ((Get-Item $PortableExe).Length / 1MB))
 if (-not $NoZip -and (Test-Path $ZipPath)) {

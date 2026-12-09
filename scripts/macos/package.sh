@@ -13,6 +13,7 @@ fi
 
 SIGN_IDENTITY="-"
 NOTARIZE_PROFILE=""
+VERSION_OVERRIDE="${PANEYE_VERSION:-}"
 CREATE_DMG=1
 SKIP_BUILD=0
 
@@ -26,6 +27,7 @@ Options:
   --arch <arm64|x86_64|universal>  Target architecture (default: host arch)
   --sign <identity>                Codesign identity (default: "-" ad-hoc)
   --notarize-profile <profile>     Keychain profile for xcrun notarytool (optional)
+  --version <ver>                  Override package version (default: derived from git branch)
   --no-dmg                         Only build dist/macos/PanEye.app, skip .dmg creation
   --skip-build                     Reuse already compiled release binary
   -h, --help                       Show this help message
@@ -49,6 +51,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --notarize-profile)
       NOTARIZE_PROFILE="${2:?missing value for --notarize-profile}"
+      shift 2
+      ;;
+    --version)
+      VERSION_OVERRIDE="${2:?missing value for --version}"
       shift 2
       ;;
     --no-dmg)
@@ -84,12 +90,82 @@ if [[ -n "$NOTARIZE_PROFILE" && "$SIGN_IDENTITY" == "-" ]]; then
   exit 1
 fi
 
-VERSION="$(python3 -c '
-import pathlib, re
-text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
-m = re.search(r"\[workspace\.package\][\s\S]*?version\s*=\s*\"([^\"]+)\"", text)
-print(m.group(1) if m else "0.1.0")
-')"
+VERSION_LINES=()
+while IFS= read -r line; do
+  VERSION_LINES+=("$line")
+done < <(VERSION_OVERRIDE="$VERSION_OVERRIDE" python3 -c '
+import os, pathlib, re, subprocess
+
+SEMVER_RE = re.compile(r"(?:^|/)v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z._-]+)?)$")
+NUM_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
+
+def cargo_version():
+    text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r"\[workspace\.package\][\s\S]*?version\s*=\s*\"([^\"]+)\"", text)
+    return m.group(1) if m else "0.1.0"
+
+def git_out(args):
+    res = subprocess.run(["git", *args], capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+def extract_semver(raw):
+    m = SEMVER_RE.search(raw.strip())
+    if not m:
+        return None
+    ver = m.group(1)
+    head, sep, tail = ver.partition("-")
+    if head.count(".") == 1:
+        head = f"{head}.0"
+    return f"{head}{sep}{tail}" if sep else head
+
+def numeric_tuple(raw):
+    m = NUM_RE.match(raw.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+override = os.environ.get("VERSION_OVERRIDE", "").strip()
+branch = override or git_out(["symbolic-ref", "--quiet", "--short", "HEAD"])
+if not branch:
+    branch = git_out(["describe", "--tags", "--exact-match"]) or git_out(["rev-parse", "--short", "HEAD"])
+
+fallback = cargo_version()
+
+if branch:
+    semver = extract_semver(branch)
+    if semver:
+        pkg_version = semver
+    else:
+        sanitized = re.sub(r"[^0-9A-Za-z._-]+", "-", branch).strip("-")
+        pkg_version = sanitized or fallback
+else:
+    pkg_version = fallback
+
+num = numeric_tuple(pkg_version)
+if num is None:
+    refs = git_out(["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)"]).splitlines()
+    candidates = []
+    for ref in refs:
+        cleaned = re.sub(r"^refs/(?:heads|remotes/[^/]+|tags)/", "", ref.strip())
+        cleaned = re.sub(r"^origin/", "", cleaned)
+        sv = extract_semver(cleaned)
+        if sv:
+            nt = numeric_tuple(sv)
+            if nt:
+                candidates.append(nt)
+    if candidates:
+        num = max(candidates)
+    else:
+        num = numeric_tuple(fallback) or (0, 1, 0)
+
+bundle_version = f"{num[0]}.{num[1]}.{num[2]}"
+print(pkg_version)
+print(bundle_version)
+')
+
+PKG_VERSION="${VERSION_LINES[0]:-0.1.0}"
+BUNDLE_VERSION="${VERSION_LINES[1]:-0.1.0}"
+export PANEYE_VERSION="$BUNDLE_VERSION"
 
 ICON_ICNS="$ROOT_DIR/assets/icon/PanEye.icns"
 if [[ ! -f "$ICON_ICNS" ]]; then
@@ -110,7 +186,7 @@ DIST_DIR="$ROOT_DIR/dist/macos"
 APP_BUNDLE="$DIST_DIR/PanEye.app"
 APP_EXE="$APP_BUNDLE/Contents/MacOS/PanEye"
 PLIST_PATH="$APP_BUNDLE/Contents/Info.plist"
-DMG_NAME="PanEye-${VERSION}-${ARCH}.dmg"
+DMG_NAME="PanEye-${PKG_VERSION}-${ARCH}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 
 mkdir -p "$DIST_DIR"
@@ -137,7 +213,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   esac
 fi
 
-echo "==> Assembling $APP_BUNDLE (v$VERSION, $ARCH)..."
+echo "==> Assembling $APP_BUNDLE ($PKG_VERSION, bundle $BUNDLE_VERSION, $ARCH)..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
@@ -175,9 +251,9 @@ cat > "$PLIST_PATH" << EOF
     <key>CFBundleIdentifier</key>
     <string>io.paneye.app</string>
     <key>CFBundleVersion</key>
-    <string>${VERSION}</string>
+    <string>${BUNDLE_VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>${VERSION}</string>
+    <string>${BUNDLE_VERSION}</string>
     <key>CFBundleExecutable</key>
     <string>PanEye</string>
     <key>CFBundleIconFile</key>
@@ -232,6 +308,7 @@ fi
 
 echo ""
 echo "=== Packaging Complete ==="
+echo "Version    : $PKG_VERSION (bundle $BUNDLE_VERSION)"
 echo "App Bundle : $APP_BUNDLE ($(du -sh "$APP_BUNDLE" | awk '{print $1}'))"
 echo "Binary Arch: $(lipo -info "$APP_EXE")"
 if [[ "$CREATE_DMG" -eq 1 ]]; then
