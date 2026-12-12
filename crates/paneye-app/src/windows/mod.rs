@@ -44,6 +44,12 @@ pub fn configure_floating_bar_window(window: &Window) {
             | WS_EX_NOACTIVATE.0 as isize)
             & !(WS_EX_APPWINDOW.0 as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+
+        // 注意：不要在这里设 DWMNCRENDERING_POLICY=DISABLED。
+        // 它虽然能去掉 DWM 的系统投影，但会让 DWM 用不透明白底填满整个窗口矩形，
+        // 胶囊（15px 圆角）四角就会露出白色楔形，看起来像"胶囊外面套了一块方形底板"。
+        // 悬浮胶囊要的就是纯透明窗口，四角必须是 alpha=0。
+
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),

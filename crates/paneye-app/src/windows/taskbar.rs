@@ -34,19 +34,20 @@ use windows::{
         },
         UI::{
             HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
             WindowsAndMessaging::{
                 AppendMenuW, CREATESTRUCTW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW,
-                DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowExW, FindWindowW,
-                GWL_STYLE, GWLP_USERDATA, GetCursorPos, GetParent, GetWindowLongPtrW,
-                GetWindowRect, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer, LoadCursorW,
-                MF_SEPARATOR, MF_STRING, RegisterClassW, RegisterWindowMessageW, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
-                SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, TPM_LEFTALIGN, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, ULW_ALPHA, UpdateLayeredWindow, WM_CREATE,
-                WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE,
-                WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-                WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_POPUP, WS_VISIBLE,
+                DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowExW, FindWindowW, GWL_STYLE,
+                GWLP_USERDATA, GetCursorPos, GetParent, GetWindowLongPtrW, GetWindowRect, HWND_TOP,
+                HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer, LoadCursorW, MF_SEPARATOR, MF_STRING,
+                RegisterClassW, RegisterWindowMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetParent, SetTimer,
+                SetWindowLongPtrW, SetWindowPos, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED, WM_CREATE,
+                WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+                WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+                WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -56,6 +57,10 @@ use windows::{
 const TASKBAR_WIDGET_CLASS: PCWSTR = w!("paneye-win-taskbar-widget-class");
 const HEALTH_TIMER_ID: usize = 1;
 const HEALTH_TIMER_MS: u32 = 2000;
+/// 判定为「拖动」的最小水平位移（物理像素），低于此值仍按点击处理。
+const DRAG_THRESHOLD_PX: i32 = 4;
+/// 水平偏移的绝对值上限（逻辑像素）；真正落点仍会被任务栏边界二次夹紧。
+const TASKBAR_OFFSET_LIMIT: i32 = 3000;
 
 static ACTIVE_TASKBAR_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -66,6 +71,8 @@ pub enum TaskbarEvent {
     RefreshQuotes,
     ToggleTaskbar,
     SwitchAlign(TaskbarAlign),
+    /// 用户拖动看盘后产生的新水平偏移（逻辑像素），由状态层落盘。
+    SetTaskbarOffset(i32),
     ToggleFloatingBar,
     ResetFloatingBarPos,
     OpenSettings,
@@ -592,6 +599,14 @@ fn text_color_for_segment(
     }
 }
 
+/// 拖动平移的瞬时状态。以按下时的屏幕 x 和当时的偏移量为基准，
+/// 移动时按 `(当前 x - 起始 x) / scale` 反算偏移，松手后再落盘。
+struct DragState {
+    start_cursor_x: i32,
+    start_offset_px: i32,
+    moved: bool,
+}
+
 struct WidgetState {
     hwnd: HWND,
     event_tx: UnboundedSender<TaskbarEvent>,
@@ -606,6 +621,7 @@ struct WidgetState {
     last_screen_rect: (i32, i32, i32, i32),
     effective_align_left: bool,
     suppress_next_lbuttonup: bool,
+    drag: Option<DragState>,
 }
 
 impl WidgetState {
@@ -758,6 +774,65 @@ impl WidgetState {
         total.max((64.0 * scale).round() as i32)
     }
 
+    /// 拖动过程中只按新偏移重定位：不重新测量文字宽度、不重建窗口，保证跟手。
+    fn reposition_for_offset(&mut self) {
+        let Some(h_taskbar) = self.h_taskbar else {
+            return;
+        };
+        let mut tb_rect = RECT::default();
+        if unsafe { GetWindowRect(h_taskbar, &mut tb_rect) }.is_err() {
+            return;
+        }
+        let h_tray =
+            unsafe { FindWindowExW(Some(h_taskbar), None, w!("TrayNotifyWnd"), PCWSTR::null()) }
+                .ok();
+        let tray_rect = h_tray.and_then(|ht| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(ht, &mut r) }
+                .ok()
+                .map(|_| rect_tuple(r))
+        });
+
+        let rect = compute_taskbar_slot_rect(
+            rect_tuple(tb_rect),
+            tray_rect,
+            self.dpi,
+            self.last_width,
+            self.config.align,
+            self.config.offset_px,
+            taskbar_is_center_aligned(),
+            widgets_button_enabled(),
+        );
+        self.last_screen_rect = rect;
+
+        let (sx, sy, sw, sh) = rect;
+        if self.attached {
+            let _ = unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOP),
+                    sx - tb_rect.left,
+                    sy - tb_rect.top,
+                    sw,
+                    sh,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+            };
+        } else {
+            let _ = unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+            };
+        }
+    }
+
     fn attach_and_position(&mut self) {
         let Some((h_taskbar, h_tray)) = find_primary_taskbar_handles() else {
             return;
@@ -768,7 +843,9 @@ impl WidgetState {
         }
         let tray_rect = h_tray.and_then(|ht| {
             let mut r = RECT::default();
-            unsafe { GetWindowRect(ht, &mut r) }.ok().map(|_| rect_tuple(r))
+            unsafe { GetWindowRect(ht, &mut r) }
+                .ok()
+                .map(|_| rect_tuple(r))
         });
 
         let win_dpi = unsafe { GetDpiForWindow(h_taskbar) };
@@ -801,7 +878,8 @@ impl WidgetState {
             if cur_parent != Some(h_taskbar) {
                 let _ = unsafe { SetParent(self.hwnd, Some(h_taskbar)) };
                 let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_STYLE) } as u32;
-                let next_style = (style & !WS_POPUP.0) | WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0;
+                let next_style =
+                    (style & !WS_POPUP.0) | WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0;
                 unsafe { SetWindowLongPtrW(self.hwnd, GWL_STYLE, next_style as isize) };
             }
         }
@@ -861,12 +939,15 @@ impl WidgetState {
             Some(ht) if unsafe { IsWindow(Some(ht)) }.as_bool() => {
                 let mut tb_rect = RECT::default();
                 if unsafe { GetWindowRect(ht, &mut tb_rect) }.is_ok() {
-                    let h_tray =
-                        unsafe { FindWindowExW(Some(ht), None, w!("TrayNotifyWnd"), PCWSTR::null()) }
-                            .ok();
+                    let h_tray = unsafe {
+                        FindWindowExW(Some(ht), None, w!("TrayNotifyWnd"), PCWSTR::null())
+                    }
+                    .ok();
                     let tray_rect = h_tray.and_then(|tr| {
                         let mut r = RECT::default();
-                        unsafe { GetWindowRect(tr, &mut r) }.ok().map(|_| rect_tuple(r))
+                        unsafe { GetWindowRect(tr, &mut r) }
+                            .ok()
+                            .map(|_| rect_tuple(r))
                     });
                     let win_dpi = unsafe { GetDpiForWindow(ht) };
                     let dpi = if win_dpi >= 96 { win_dpi } else { self.dpi };
@@ -880,7 +961,8 @@ impl WidgetState {
                         taskbar_is_center_aligned(),
                         widgets_button_enabled(),
                     );
-                    let parent_lost = self.attached && unsafe { GetParent(self.hwnd) }.ok() != Some(ht);
+                    let parent_lost =
+                        self.attached && unsafe { GetParent(self.hwnd) }.ok() != Some(ht);
                     if dpi != self.dpi || expected != self.last_screen_rect || parent_lost {
                         need_relayout = true;
                     }
@@ -1007,7 +1089,11 @@ impl WidgetState {
             };
 
             for (r, slot) in group.iter().enumerate() {
-                let (row_y, row_h) = if r == 0 { (y0, r0_h) } else { (y0 + r0_h, r1_h) };
+                let (row_y, row_h) = if r == 0 {
+                    (y0, r0_h)
+                } else {
+                    (y0 + r0_h, r1_h)
+                };
                 let mut col_x = cur_x;
                 for (c, seg) in slot.row_cells.iter().enumerate() {
                     if c > 0 {
@@ -1127,13 +1213,14 @@ impl WidgetState {
         } else {
             (w!("移至任务栏左侧"), TaskbarAlign::Left)
         };
-        let items: [(usize, Option<PCWSTR>); 11] = [
+        let items: [(usize, Option<PCWSTR>); 12] = [
             (1, Some(w!("打开 / 收起看板"))),
             (2, Some(w!("显示主窗口"))),
             (3, Some(w!("立即刷新行情"))),
             (0, None),
             (4, Some(w!("隐藏任务栏看盘"))),
             (9, Some(move_label)),
+            (10, Some(w!("重置水平偏移"))),
             (5, Some(pill_label)),
             (6, Some(w!("重置悬浮条位置（右下角）"))),
             (7, Some(w!("设置..."))),
@@ -1181,6 +1268,7 @@ impl WidgetState {
                 3 => Some(TaskbarEvent::RefreshQuotes),
                 4 => Some(TaskbarEvent::ToggleTaskbar),
                 9 => Some(TaskbarEvent::SwitchAlign(move_target)),
+                10 => Some(TaskbarEvent::SetTaskbarOffset(0)),
                 5 => Some(TaskbarEvent::ToggleFloatingBar),
                 6 => Some(TaskbarEvent::ResetFloatingBarPos),
                 7 => Some(TaskbarEvent::OpenSettings),
@@ -1232,20 +1320,82 @@ unsafe extern "system" fn widget_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            WM_LBUTTONDOWN => return LRESULT(0),
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    state.drag = Some(DragState {
+                        start_cursor_x: pt.x,
+                        start_offset_px: state.config.offset_px,
+                        moved: false,
+                    });
+                    let _ = unsafe { SetCapture(hwnd) };
+                }
+                state.suppress_next_lbuttonup = false;
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let mut pt = POINT::default();
+                if state.drag.is_some() && unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    let scale = state.dpi.max(96) as f32 / 96.0;
+                    let (next, changed) = {
+                        let drag = state.drag.as_mut().expect("drag checked above");
+                        let dx = pt.x - drag.start_cursor_x;
+                        if !drag.moved && dx.abs() >= DRAG_THRESHOLD_PX {
+                            drag.moved = true;
+                        }
+                        if drag.moved {
+                            let delta = (dx as f32 / scale).round() as i32;
+                            let next = (drag.start_offset_px + delta)
+                                .clamp(-TASKBAR_OFFSET_LIMIT, TASKBAR_OFFSET_LIMIT);
+                            (next, next != state.config.offset_px)
+                        } else {
+                            (0, false)
+                        }
+                    };
+                    if changed {
+                        state.config.offset_px = next;
+                        state.reposition_for_offset();
+                    }
+                }
+                return LRESULT(0);
+            }
             WM_LBUTTONDBLCLK => {
+                state.drag = None;
                 state.suppress_next_lbuttonup = true;
                 let _ = state.event_tx.send(TaskbarEvent::OpenMainWindow);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
+                let drag = state.drag.take();
+                if drag.is_some() {
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 if state.suppress_next_lbuttonup {
                     state.suppress_next_lbuttonup = false;
                     return LRESULT(0);
                 }
-                let mut rect = RECT::default();
-                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                    let _ = state.event_tx.send(TaskbarEvent::TogglePanel(rect));
+                match drag {
+                    Some(d) if d.moved => {
+                        // 拖动结束：把最终偏移交给状态层落盘，sync 时会按新偏移重排。
+                        let _ = state
+                            .event_tx
+                            .send(TaskbarEvent::SetTaskbarOffset(state.config.offset_px));
+                    }
+                    _ => {
+                        let mut rect = RECT::default();
+                        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                            let _ = state.event_tx.send(TaskbarEvent::TogglePanel(rect));
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED => {
+                // 捕获被系统收回（切窗、弹窗等）：结束拖动并保留已拖出的偏移。
+                if state.drag.take().is_some() {
+                    let _ = state
+                        .event_tx
+                        .send(TaskbarEvent::SetTaskbarOffset(state.config.offset_px));
                 }
                 return LRESULT(0);
             }
@@ -1300,6 +1450,7 @@ impl TaskbarWidget {
             last_screen_rect: (0, 0, 0, 0),
             effective_align_left: false,
             suppress_next_lbuttonup: false,
+            drag: None,
         });
         let raw_state = Box::into_raw(state);
 
@@ -1362,12 +1513,8 @@ impl TaskbarWidget {
         }
         if !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
             if find_primary_taskbar_handles().is_some()
-                && let Ok(new_hwnd) = Self::create_widget_hwnd(
-                    render,
-                    config,
-                    pill_enabled,
-                    self.event_tx.clone(),
-                )
+                && let Ok(new_hwnd) =
+                    Self::create_widget_hwnd(render, config, pill_enabled, self.event_tx.clone())
             {
                 self.hwnd = new_hwnd;
             }

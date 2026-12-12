@@ -11,7 +11,7 @@ use crate::{
     state::{AppModelGlobal, TrayGlobal},
     views::{
         FloatingPillView, MainWindowView, PanelView,
-        floating_pill::{PILL_HEIGHT, target_pill_width},
+        floating_pill::{window_height, window_width},
         panel::{PANEL_WIDTH, target_panel_height},
     },
 };
@@ -408,7 +408,7 @@ pub fn sync_floating_pill(cx: &mut App) {
             m.floating_pill_window,
             m.floating_pill_opening,
             m.core.settings.floating_pill_pos,
-            target_pill_width(&summary.title),
+            window_width(&summary.title),
         )
     };
 
@@ -444,7 +444,7 @@ pub fn sync_floating_pill(cx: &mut App) {
     });
 
     let (window_bounds, display_id) = platform::floating_pill_bounds(
-        size(px(init_width), px(PILL_HEIGHT)),
+        size(px(init_width), px(window_height())),
         saved_pos,
         cx,
     );

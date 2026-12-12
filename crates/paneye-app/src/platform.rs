@@ -147,16 +147,19 @@ pub fn floating_pill_bounds(
     if let Some((sx, sy)) = saved_pos {
         let pt = point(px(sx as f32), px(sy as f32));
         if let Some(disp) = displays.iter().find(|d| d.bounds().contains(&pt)) {
-            let vis = disp.visible_bounds();
-            let left: f32 = vis.left().into();
-            let right: f32 = vis.right().into();
-            let top: f32 = vis.top().into();
-            let bottom: f32 = vis.bottom().into();
+            // 夹取范围用整块屏幕，而不是 visible_bounds（工作区）。
+            // 工作区是扣掉任务栏之后的区域，而悬浮条经常就停在任务栏上；
+            // 用工作区夹取会把它顶上任务栏上方几十像素，表现就是"重启后没记住位置"。
+            let full = disp.bounds();
+            let left: f32 = full.left().into();
+            let right: f32 = full.right().into();
+            let top: f32 = full.top().into();
+            let bottom: f32 = full.bottom().into();
 
-            let min_x = left + 8.0;
-            let max_x = (right - pw - 8.0).max(min_x);
+            let min_x = left + 4.0;
+            let max_x = (right - pw - 4.0).max(min_x);
             let min_y = top + 4.0;
-            let max_y = (bottom - ph - 8.0).max(min_y);
+            let max_y = (bottom - ph - 4.0).max(min_y);
 
             let x = (sx as f32).clamp(min_x, max_x);
             let y = (sy as f32).clamp(min_y, max_y);

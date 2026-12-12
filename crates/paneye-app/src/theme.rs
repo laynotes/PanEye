@@ -7,6 +7,8 @@ use paneye_core::ThemePreference;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    /// 主题本身是不是深色（有线框类组件要按明暗反过来取色）。
+    pub dark: bool,
     pub panel_bg: Rgba,
     pub toolbar_bg: Rgba,
     pub border: Rgba,
@@ -45,6 +47,7 @@ pub struct Palette {
 impl Palette {
     pub fn dark() -> Self {
         Self {
+            dark: true,
             panel_bg: rgba(0x1c1c1ef2),
             toolbar_bg: rgba(0x00000038),
             border: rgba(0xffffff1a),
@@ -83,6 +86,7 @@ impl Palette {
 
     pub fn light() -> Self {
         Self {
+            dark: false,
             panel_bg: rgba(0xf8f8faf7),
             toolbar_bg: rgba(0x0000000a),
             border: rgba(0x0000001a),

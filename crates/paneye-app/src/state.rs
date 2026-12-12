@@ -338,6 +338,8 @@ impl AppModel {
         }
     }
 
+    /// 只有 macOS 的「靠右复位」按钮会调用；Windows 的看盘位置由任务栏偏移决定。
+    #[cfg(target_os = "macos")]
     pub fn reset_menubar_position(cx: &mut App) {
         if cx.has_global::<TrayGlobal>() {
             let controller = cx.global::<TrayGlobal>().controller.clone();
@@ -1179,9 +1181,21 @@ impl AppModel {
     }
 
     #[cfg(target_os = "windows")]
+    /// 直接把看盘的水平偏移设为某个值（拖动结束或"重置水平偏移"时用）。
+    pub fn set_taskbar_offset_px(&mut self, offset: i32, cx: &mut Context<Self>) {
+        let offset = offset.clamp(-3000, 3000);
+        if self.core.settings.taskbar_offset_px == offset {
+            return;
+        }
+        self.core.settings.taskbar_offset_px = offset;
+        let _ = save_settings(&self.paths, &self.core.settings);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
     pub fn nudge_taskbar_offset_px(&mut self, delta: i32, cx: &mut Context<Self>) {
         self.core.settings.taskbar_offset_px =
-            (self.core.settings.taskbar_offset_px + delta).clamp(-600, 600);
+            (self.core.settings.taskbar_offset_px + delta).clamp(-3000, 3000);
         let _ = save_settings(&self.paths, &self.core.settings);
         cx.notify();
     }

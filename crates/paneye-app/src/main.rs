@@ -502,6 +502,13 @@ fn main() {
                                 });
                                 AppModel::sync_taskbar(cx);
                             }
+                            TaskbarEvent::SetTaskbarOffset(offset) => {
+                                let model_entity = cx.global::<AppModelGlobal>().model.clone();
+                                model_entity.update(cx, |m, cx| {
+                                    m.set_taskbar_offset_px(offset, cx);
+                                });
+                                AppModel::sync_taskbar(cx);
+                            }
                             TaskbarEvent::ToggleFloatingBar => {
                                 let model_entity = cx.global::<AppModelGlobal>().model.clone();
                                 model_entity.update(cx, |m, cx| {

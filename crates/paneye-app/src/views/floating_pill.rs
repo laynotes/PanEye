@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 
 use gpui_kit::{
-    AnyElement, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, SharedString, Subscription, Window,
+    AnyElement, BoxShadow, Context, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Subscription, Window,
     component::{Icon, IconName},
-    div, prelude::*, px, size,
+    div, hsla, prelude::*, px, size,
 };
 use paneye_core::{PriceDirection, ThemePreference, format_floating_pill};
 
@@ -21,7 +21,20 @@ pub fn target_pill_width(title: &str) -> f32 {
         .chars()
         .map(|c| if c.is_ascii() { 7.2 } else { 12.6 })
         .sum();
-    (text_w + 62.0).clamp(104.0, 280.0)
+    // 固定占位：左右内边距 9*2 + 圆点 7 + 两个 4px 间距 + 关闭按钮 15 = 48，
+    // 余 4px 作为文字宽度估算的容差。收窄只压这些固定占位，保证文字区不被切。
+    (text_w + 52.0).clamp(104.0, 280.0)
+}
+
+/// 窗口尺寸与胶囊严格一致：外面不留透明边距，也没有外投影。
+/// 之前为了让外阴影有地方画，窗口比胶囊大了一圈，结果深色任务栏上
+/// 那圈阴影被看成"一块放大的背景板"。轮廓改由内阴影画，窗口就不需要留白了。
+pub fn window_width(title: &str) -> f32 {
+    target_pill_width(title)
+}
+
+pub fn window_height() -> f32 {
+    PILL_HEIGHT
 }
 
 pub struct FloatingPillView {
@@ -44,7 +57,7 @@ impl FloatingPillView {
         let (pref, init_width) = {
             let m = model.read(cx);
             let summary = format_floating_pill(&m.core, m.rotate_index);
-            (m.core.settings.theme, target_pill_width(&summary.title))
+            (m.core.settings.theme, window_width(&summary.title))
         };
         sync_gpui_theme(pref, Some(window), cx);
 
@@ -96,17 +109,33 @@ impl Render for FloatingPillView {
             sync_gpui_theme(pref, Some(window), cx);
         }
 
-        let desired_w = target_pill_width(&summary.title);
+        let desired_w = window_width(&summary.title);
         if (desired_w - self.last_width).abs() > 6.0 {
             self.last_width = desired_w;
             window.defer(cx, move |window, _| {
-                window.resize(size(px(desired_w), px(PILL_HEIGHT)));
+                window.resize(size(px(desired_w), px(window_height())));
             });
         }
 
         let palette = Palette::resolve(pref, window);
         let alpha = (opacity.clamp(70, 100) as f32) / 100.0;
         let bg = with_alpha(palette.panel_bg, alpha);
+
+        // 胶囊轮廓改由"模糊内阴影"承担。
+        // 原来用的 border_1() 是一条 1px 实边，落在 15px 圆头上会被逐像素采样成一圈台阶，
+        // 放大看就是锯齿/双线；内阴影是 2~3px 的连续过渡，圆头才顺滑，
+        // 同时仍能在浅色任务栏上留出一圈轮廓，不至于和背景糊在一起。
+        let rim = BoxShadow::new(
+            px(0.0),
+            px(0.0),
+            if palette.dark {
+                hsla(0.0, 0.0, 1.0, 0.12)
+            } else {
+                hsla(0.0, 0.0, 0.0, 0.09)
+            },
+        )
+        .blur_radius(px(2.5))
+        .inset();
 
         let dot_col = match summary.direction {
             PriceDirection::Up => palette.up,
@@ -125,8 +154,15 @@ impl Render for FloatingPillView {
                     PriceDirection::Offline => palette.suspect,
                     PriceDirection::Flat => palette.text,
                 };
+                // 第一个 span 是名称，后面是价格/涨跌幅；名称常规、数字加粗，层次更清楚。
+                let is_label = span.text.chars().any(|c| !c.is_ascii());
                 div()
                     .text_color(col)
+                    .font_weight(if is_label {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
                     .whitespace_nowrap()
                     .child(SharedString::from(span.text.clone()))
                     .into_any_element()
@@ -139,16 +175,15 @@ impl Render for FloatingPillView {
             .id("paneye-floating-pill")
             .w_full()
             .h_full()
-            .px(px(10.0))
+            .px(px(9.0))
             .rounded(px(PILL_HEIGHT * 0.5))
             .bg(bg)
-            .border_1()
-            .border_color(palette.border)
+            .shadow(vec![rim])
             .cursor_pointer()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _window, _cx| {
@@ -206,7 +241,7 @@ impl Render for FloatingPillView {
                 div()
                     .id("pill-close")
                     .flex_shrink_0()
-                    .p(px(3.0))
+                    .p(px(2.5))
                     .rounded(px(9.0))
                     .cursor_pointer()
                     .flex()
@@ -221,7 +256,8 @@ impl Render for FloatingPillView {
                         cx.stop_propagation();
                     })
                     .on_click(move |_, _window, cx| {
-                        model_close.update(cx, |m, cx| m.set_floating_pill_enabled(false, cx));
+                        model_close
+                            .update(cx, |m, cx| m.set_floating_pill_enabled(false, cx));
                         cx.defer(|cx| {
                             crate::window_manager::sync_floating_pill(cx);
                             crate::state::AppModel::refresh_tray_menu(cx);

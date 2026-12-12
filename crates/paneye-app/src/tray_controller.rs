@@ -154,11 +154,10 @@ impl TrayController {
         }
     }
 
+    /// macOS 菜单栏专用；Windows 托盘没有"位置"概念，由任务栏看盘偏移接管。
+    #[cfg(target_os = "macos")]
     pub fn reset_position_right(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.inner.reset_position_right();
-        }
+        self.inner.reset_position_right();
     }
 
     pub fn close(&mut self, _cx: &mut App) {
