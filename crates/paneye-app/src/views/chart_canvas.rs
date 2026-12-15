@@ -1,11 +1,13 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, BorderStyle, Bounds, IntoElement, PathBuilder, Pixels, Point, SharedString,
-    Styled, Window, base::plot::scale::{Scale, ScaleLinear}, canvas, div, fill, outline, point,
-    prelude::*, px, size,
+    AnyElement, BorderStyle, Bounds, FontWeight, IntoElement, PathBuilder, Pixels, Point,
+    SharedString, Styled, Window, base::plot::scale::{Scale, ScaleLinear}, canvas, div, fill,
+    outline, point, prelude::*, px, size,
 };
-use paneye_core::{Candle, ChartData, KlinePeriod, Market, MinutePoint, fmt_price, fmt_price_commas};
+use paneye_core::{
+    Candle, ChartData, KlinePeriod, Market, MinutePoint, fmt_pct, fmt_price, fmt_price_commas,
+};
 
 use crate::theme::{Palette, with_alpha};
 
@@ -112,10 +114,63 @@ pub fn render_sparkline(
     .into_any_element()
 }
 
+#[derive(Debug, Clone)]
+pub enum TooltipContent {
+    Minute {
+        time: String,
+        price: String,
+        pct: String,
+        pct_val: f64,
+    },
+    Candle {
+        time: String,
+        open: String,
+        high: String,
+        low: String,
+        close: String,
+        close_delta: f64,
+    },
+}
+
 pub struct ChartSummary {
     pub hi_label: String,
     pub lo_label: String,
-    pub tooltip: Option<(f32, String)>,
+    pub tooltip: Option<(f32, TooltipContent)>,
+}
+
+fn minute_tooltip_content(
+    pt: &MinutePoint,
+    prev_close: f64,
+    market: Market,
+    use_commas: bool,
+) -> TooltipContent {
+    let pct_val = if prev_close > 0.0 {
+        (pt.price - prev_close) / prev_close * 100.0
+    } else {
+        0.0
+    };
+    let price = if use_commas {
+        fmt_price_commas(pt.price, market)
+    } else {
+        fmt_price(pt.price, market)
+    };
+    TooltipContent::Minute {
+        time: pt.time.clone(),
+        price,
+        pct: fmt_pct(pct_val),
+        pct_val,
+    }
+}
+
+fn candle_tooltip_content(c: &Candle, market: Market) -> TooltipContent {
+    TooltipContent::Candle {
+        time: short_candle_time(&c.time).to_string(),
+        open: fmt_price(c.open, market),
+        high: fmt_price(c.high, market),
+        low: fmt_price(c.low, market),
+        close: fmt_price(c.close, market),
+        close_delta: c.close - c.open,
+    }
 }
 
 pub fn compute_chart_summary(
@@ -147,10 +202,7 @@ pub fn compute_chart_summary(
                         .clamp(0.0, (n - 1) as f32) as usize
                 };
                 let pt = &points[idx];
-                (
-                    rel_x,
-                    format!("{}  {}", pt.time, fmt_price(pt.price, market)),
-                )
+                (rel_x, minute_tooltip_content(pt, *prev_close, market, false))
             });
 
             Some(ChartSummary {
@@ -171,17 +223,7 @@ pub fn compute_chart_summary(
                     .round()
                     .clamp(0.0, (n - 1) as f32) as usize;
                 let c = &candles[idx];
-                (
-                    rel_x,
-                    format!(
-                        "{} 开{} 高{} 低{} 收{}",
-                        short_candle_time(&c.time),
-                        fmt_price(c.open, market),
-                        fmt_price(c.high, market),
-                        fmt_price(c.low, market),
-                        fmt_price(c.close, market),
-                    ),
-                )
+                (rel_x, candle_tooltip_content(c, market))
             });
 
             Some(ChartSummary {
@@ -320,7 +362,7 @@ pub fn render_desktop_chart_with_overlays(
                             .clamp(0.0, (n - 1) as f32) as usize
                     };
                     let pt = &points[idx];
-                    (rel_x, format!("{}  {}", pt.time, fmt_price_commas(pt.price, market)))
+                    (rel_x, minute_tooltip_content(pt, *prev_close, market, true))
                 })
             } else {
                 None
@@ -376,17 +418,7 @@ pub fn render_desktop_chart_with_overlays(
                         .round()
                         .clamp(0.0, (n - 1) as f32) as usize;
                     let c = &candles[idx];
-                    (
-                        rel_x,
-                        format!(
-                            "{} 开{} 高{} 低{} 收{}",
-                            short_candle_time(&c.time),
-                            fmt_price(c.open, market),
-                            fmt_price(c.high, market),
-                            fmt_price(c.low, market),
-                            fmt_price(c.close, market),
-                        ),
-                    )
+                    (rel_x, candle_tooltip_content(c, market))
                 })
             } else {
                 None
@@ -550,24 +582,16 @@ pub fn render_desktop_chart_with_overlays(
                 .child(SharedString::from(right_axis_label)),
         );
 
-    if let Some((rel_x, text)) = tooltip {
-        let approx_w = (text.chars().count() as f32 * 6.5 + 18.0).min(total_w - 16.0);
-        let left = (rel_x - approx_w * 0.5).clamp(8.0, (total_w - approx_w - 8.0).max(8.0));
-        container = container.child(
-            div()
-                .absolute()
-                .top(px(6.0))
-                .left(px(left))
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(5.0))
-                .bg(palette.desktop_panel2)
-                .border_1()
-                .border_color(palette.desktop_border)
-                .text_size(px(10.5))
-                .text_color(palette.text)
-                .child(SharedString::from(text)),
-        );
+    if let Some((rel_x, content)) = tooltip {
+        container = container.child(render_chart_tooltip(
+            rel_x,
+            content,
+            total_w,
+            DESK_PAD_R,
+            6.0,
+            10.5,
+            palette,
+        ));
     }
 
     container.into_any_element()
@@ -620,33 +644,185 @@ pub fn render_chart_with_overlays(
                     .child(SharedString::from(summary.lo_label)),
             );
 
-        if let Some((rel_x, text)) = summary.tooltip {
+        if let Some((rel_x, content)) = summary.tooltip {
             let panel_w = bounds_sink
                 .get()
                 .map(|b| f32::from(b.size.width))
-                .unwrap_or(288.0);
-            let approx_w = (text.chars().count() as f32 * 6.5 + 14.0).min(panel_w - 8.0);
-            let left = (rel_x - approx_w * 0.5).clamp(4.0, (panel_w - approx_w - 4.0).max(4.0));
-
-            container = container.child(
-                div()
-                    .absolute()
-                    .top(px(4.0))
-                    .left(px(left))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(palette.hint_bg)
-                    .border_1()
-                    .border_color(palette.border)
-                    .text_size(px(10.0))
-                    .text_color(palette.text)
-                    .child(SharedString::from(text)),
-            );
+                .unwrap_or(328.0);
+            container = container.child(render_chart_tooltip(
+                rel_x,
+                content,
+                panel_w,
+                PAD_R,
+                4.0,
+                10.0,
+                palette,
+            ));
         }
     }
 
     container.into_any_element()
+}
+
+fn text_visual_width(s: &str, font_size: f32) -> f32 {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii() {
+                font_size * 0.62
+            } else {
+                font_size * 1.05
+            }
+        })
+        .sum()
+}
+
+fn estimated_tooltip_width(content: &TooltipContent, font_size: f32) -> f32 {
+    let outer_pad = 16.0;
+    match content {
+        TooltipContent::Minute {
+            time, price, pct, ..
+        } => {
+            outer_pad
+                + 12.0
+                + text_visual_width(time, font_size)
+                + text_visual_width(price, font_size)
+                + text_visual_width(pct, font_size)
+        }
+        TooltipContent::Candle {
+            time,
+            open,
+            high,
+            low,
+            close,
+            ..
+        } => {
+            let labels_w = font_size * 1.05 * 4.0;
+            let vals_w = text_visual_width(time, font_size)
+                + text_visual_width(open, font_size)
+                + text_visual_width(high, font_size)
+                + text_visual_width(low, font_size)
+                + text_visual_width(close, font_size);
+            outer_pad + 32.0 + labels_w + vals_w
+        }
+    }
+}
+
+fn tooltip_kv(
+    label: &'static str,
+    val: String,
+    val_color: gpui_kit::Rgba,
+    val_weight: FontWeight,
+    palette: Palette,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .child(div().text_color(palette.hint_dim).child(label))
+        .child(
+            div()
+                .font_weight(val_weight)
+                .text_color(val_color)
+                .child(SharedString::from(val)),
+        )
+        .into_any_element()
+}
+
+fn render_chart_tooltip(
+    rel_x: f32,
+    content: TooltipContent,
+    total_w: f32,
+    pad_r: f32,
+    top_px: f32,
+    font_size: f32,
+    palette: Palette,
+) -> AnyElement {
+    let approx_w = estimated_tooltip_width(&content, font_size).min((total_w - 8.0).max(40.0));
+    let plot_right = (total_w - pad_r - 4.0).max(4.0);
+    let max_left = if approx_w + 8.0 <= plot_right {
+        (plot_right - approx_w).max(4.0)
+    } else {
+        (total_w - approx_w - 4.0).max(4.0)
+    };
+    let left = (rel_x - approx_w * 0.5).clamp(4.0, max_left);
+
+    let mut card = div()
+        .absolute()
+        .top(px(top_px))
+        .left(px(left))
+        .px(px(8.0))
+        .py(px(3.5))
+        .rounded(px(6.0))
+        .bg(palette.hint_bg)
+        .border_1()
+        .border_color(palette.hint_border)
+        .shadow_sm()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .text_size(px(font_size));
+
+    card = match content {
+        TooltipContent::Minute {
+            time,
+            price,
+            pct,
+            pct_val,
+        } => {
+            let val_col = if pct_val.abs() <= 0.0001 {
+                palette.hint_text
+            } else {
+                palette.price_color(pct_val)
+            };
+            card.child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.hint_dim)
+                    .child(SharedString::from(time)),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(val_col)
+                    .child(SharedString::from(price)),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(val_col)
+                    .child(SharedString::from(pct)),
+            )
+        }
+        TooltipContent::Candle {
+            time,
+            open,
+            high,
+            low,
+            close,
+            close_delta,
+        } => {
+            let close_col = if close_delta > 0.0001 {
+                palette.up
+            } else if close_delta < -0.0001 {
+                palette.down
+            } else {
+                palette.hint_text
+            };
+            card.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.hint_text)
+                    .child(SharedString::from(time)),
+            )
+            .child(tooltip_kv("开", open, palette.hint_text, FontWeight::MEDIUM, palette))
+            .child(tooltip_kv("高", high, palette.up, FontWeight::MEDIUM, palette))
+            .child(tooltip_kv("低", low, palette.down, FontWeight::MEDIUM, palette))
+            .child(tooltip_kv("收", close, close_col, FontWeight::SEMIBOLD, palette))
+        }
+    };
+
+    card.into_any_element()
 }
 
 fn compute_hover_rel_x(
