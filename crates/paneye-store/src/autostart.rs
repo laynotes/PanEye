@@ -94,10 +94,32 @@ fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn clear_startup_approved() {
-    if let Ok(key) = windows_registry::CURRENT_USER.open(WINDOWS_STARTUP_APPROVED_KEY) {
-        let _ = key.remove_value(WINDOWS_RUN_VALUE);
+fn open_startup_key_read_write(path: &str) -> Result<windows_registry::Key, StoreError> {
+    // `CURRENT_USER.open(path)` only requests KEY_READ, which silently fails
+    // RegDeleteValueW with ERROR_ACCESS_DENIED. Deleting values needs
+    // KEY_WRITE too, so open/create the key with read+write access.
+    windows_registry::CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .create()
+        .open(path)
+        .map_err(|err| StoreError::Platform(err.to_string()))
+}
+
+#[cfg(target_os = "windows")]
+fn remove_value_if_present(key: &windows_registry::Key, name: &str) -> Result<(), StoreError> {
+    if key.get_value(name).is_err() {
+        return Ok(());
     }
+    key.remove_value(name)
+        .map_err(|err| StoreError::Platform(err.to_string()))
+}
+
+#[cfg(target_os = "windows")]
+fn clear_startup_approved() -> Result<(), StoreError> {
+    let key = open_startup_key_read_write(WINDOWS_STARTUP_APPROVED_KEY)?;
+    remove_value_if_present(&key, WINDOWS_RUN_VALUE)
 }
 
 #[cfg(target_os = "windows")]
@@ -125,22 +147,19 @@ pub fn set_autostart(
     executable_path: &Path,
 ) -> Result<(), StoreError> {
     if !enabled {
-        if let Ok(key) = windows_registry::CURRENT_USER.open(WINDOWS_RUN_KEY) {
-            let _ = key.remove_value(WINDOWS_RUN_VALUE);
-        }
-        clear_startup_approved();
+        let key = open_startup_key_read_write(WINDOWS_RUN_KEY)?;
+        remove_value_if_present(&key, WINDOWS_RUN_VALUE)?;
+        clear_startup_approved()?;
         return Ok(());
     }
 
-    let key = windows_registry::CURRENT_USER
-        .create(WINDOWS_RUN_KEY)
-        .map_err(|err| StoreError::Platform(err.to_string()))?;
+    let key = open_startup_key_read_write(WINDOWS_RUN_KEY)?;
     let cmd = format_windows_run_command(executable_path);
     key.set_string(WINDOWS_RUN_VALUE, &cmd)
         .map_err(|err| StoreError::Platform(err.to_string()))?;
     // A previous disable via Task Manager leaves a disabled marker behind;
     // clear it so the entry is actually active again.
-    clear_startup_approved();
+    clear_startup_approved()?;
     Ok(())
 }
 

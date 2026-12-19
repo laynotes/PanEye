@@ -973,14 +973,16 @@ impl AppModel {
         let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("paneye-app"));
         match set_autostart(&self.paths, next, &exe) {
             Ok(()) => {
-                self.core.settings.autostart = is_autostart_enabled(&self.paths);
                 self.autostart_error = None;
-                let _ = save_settings(&self.paths, &self.core.settings);
             }
             Err(err) => {
                 self.autostart_error = Some(err.to_string());
             }
         }
+        // Always mirror the real registry/plist state, even if the write
+        // failed halfway through.
+        self.core.settings.autostart = is_autostart_enabled(&self.paths);
+        let _ = save_settings(&self.paths, &self.core.settings);
         cx.notify();
     }
 
