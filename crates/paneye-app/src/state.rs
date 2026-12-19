@@ -15,7 +15,8 @@ use paneye_core::{
 };
 use paneye_providers::ProviderSuite;
 use paneye_store::{
-    AppPaths, QuoteCache, save_quote_cache, save_settings, save_watchlist, set_autostart,
+    AppPaths, QuoteCache, is_autostart_enabled, save_quote_cache, save_settings, save_watchlist,
+    set_autostart,
 };
 use tokio::sync::{Mutex, oneshot};
 
@@ -965,11 +966,14 @@ impl AppModel {
     }
 
     pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let next = !self.core.settings.autostart;
+        // Derive the next state from the real OS state (registry / plist),
+        // not from settings.json, which may be stale after an installer
+        // default or a Windows Task Manager toggle.
+        let next = !is_autostart_enabled(&self.paths);
         let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("paneye-app"));
         match set_autostart(&self.paths, next, &exe) {
             Ok(()) => {
-                self.core.settings.autostart = next;
+                self.core.settings.autostart = is_autostart_enabled(&self.paths);
                 self.autostart_error = None;
                 let _ = save_settings(&self.paths, &self.core.settings);
             }

@@ -36,7 +36,8 @@ use paneye_core::{
 };
 use paneye_providers::ProviderSuite;
 use paneye_store::{
-    AppPaths, default_watchlist, load_quote_cache, load_settings, load_watchlist,
+    AppPaths, default_watchlist, is_autostart_enabled, load_quote_cache, load_settings,
+    load_watchlist, save_settings,
 };
 use tokio::sync::oneshot;
 
@@ -323,6 +324,13 @@ fn main() {
         AppSettings::default()
     });
     settings.display_mode = settings.display_mode.normalize_for_menubar();
+    // settings.json can be out of sync with the real OS autostart state
+    // (installer default task, Windows Task Manager toggle, recovered settings).
+    let actual_autostart = is_autostart_enabled(&paths);
+    if settings.autostart != actual_autostart {
+        settings.autostart = actual_autostart;
+        let _ = save_settings(&paths, &settings);
+    }
     let cached_quotes = load_quote_cache(&paths);
     #[cfg(target_os = "windows")]
     if !settings_existed {

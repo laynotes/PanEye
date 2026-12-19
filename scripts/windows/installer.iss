@@ -45,7 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Launch PanEye automatically when signing in to Windows"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Launch PanEye automatically when signing in to Windows"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\PanEye.exe"; DestDir: "{app}"; Flags: ignoreversion
