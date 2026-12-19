@@ -104,7 +104,7 @@ jobs:
   build-macos:
     name: Package macOS (universal)
     needs: version
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       PANEYE_VERSION: ${{ needs.version.outputs.version }}
     steps:
